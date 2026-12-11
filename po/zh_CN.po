@@ -643,6 +643,21 @@ msgstr[0] "%d 秒"
 msgid "Time left: %s"
 msgstr "剩余时间：%s"
 
+#: panel-plugin/chronoguard.c:3038
+#, c-format
+msgid "Next break: %s"
+msgstr "下次休息：%s"
+
+#: panel-plugin/chronoguard.c:3082
+#, c-format
+msgid "Break: %s left"
+msgstr "休息中：还剩 %s"
+
+#: panel-plugin/chronoguard.c:563
+#, c-format
+msgid "%s - %s left"
+msgstr "%s - 还剩 %s"
+
 #. Translators: this is %s minutes, %s seconds
 #. Translators: this is %s hours %s seconds
 #. Translators: this is %s hours, %s minutes

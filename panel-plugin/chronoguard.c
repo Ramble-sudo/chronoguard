@@ -226,6 +226,11 @@ static void           time_out_display_icon_toggled               (GtkToggleButt
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_load_settings                      (TimeOutPlugin     *time_out);
 static void           time_out_save_settings                      (TimeOutPlugin     *time_out);
+/* Adapter for ChronoGuardSaveFunc: the reminders tab only knows a gpointer, so
+ * it cannot call time_out_save_settings() directly. */
+static void           time_out_save_settings_cb                   (gpointer           user_data);
+static void           time_out_save_cb                            (XfcePanelPlugin   *plugin,
+                                                                   TimeOutPlugin     *time_out);
 static void           time_out_idle_threshold_changed             (GtkSpinButton     *spin_button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_prebreak_changed                   (GtkSpinButton     *spin_button,
@@ -381,6 +386,9 @@ chronoguard_apply_saved_ui_language (XfcePanelPlugin *plugin)
       rc = xfce_rc_simple_open (filename, TRUE);
       if (rc != NULL)
         {
+          /* The language key lives at the top level; see time_out_save_settings()
+           * for why the group pointer has to be cleared explicitly. */
+          xfce_rc_set_group (rc, NULL);
           lang = xfce_rc_read_int_entry (rc, "chronoguard-ui-language", lang);
           xfce_rc_close (rc);
         }
@@ -483,6 +491,30 @@ time_out_update_panel_time_label (TimeOutPlugin *time_out,
     }
 }
 
+/* Tooltips are per-widget in GTK, but the panel puts all four children (break
+ * icon, break label, reminder icon, reminder label) in ONE event box. A tooltip
+ * set on that box therefore covers the whole plugin, which is why hovering the
+ * reminder used to show the break countdown. Each group now gets its own
+ * tooltip, and the box keeps none so it cannot shadow them. */
+static void
+time_out_set_reminder_tooltip (TimeOutPlugin *time_out, const gchar *text)
+{
+  if (time_out->reminder_icon != NULL)
+    gtk_widget_set_tooltip_text (time_out->reminder_icon, text);
+  if (time_out->reminder_label != NULL)
+    gtk_widget_set_tooltip_text (time_out->reminder_label, text);
+}
+
+/* Tooltip for the break group: its own countdown, never the reminder's. */
+static void
+time_out_set_break_tooltip (TimeOutPlugin *time_out, const gchar *text)
+{
+  if (time_out->panel_icon != NULL)
+    gtk_widget_set_tooltip_text (time_out->panel_icon, text);
+  if (time_out->time_label != NULL)
+    gtk_widget_set_tooltip_text (time_out->time_label, text);
+}
+
 /* Refresh the panel's "next reminder" icon+label from the alarm engine. */
 static void
 time_out_refresh_reminder_display (TimeOutPlugin *time_out)
@@ -496,6 +528,7 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
   if (!time_out->display_reminder)
     {
       gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "");
+      time_out_set_reminder_tooltip (time_out, NULL);
       return;
     }
 
@@ -507,6 +540,7 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
        * countdown would be wrong, so show a dash placeholder there. */
       gtk_label_set_text (GTK_LABEL (time_out->reminder_label),
                           time_out->reminder_countdown_mode ? "0:00:00" : "--:--");
+      time_out_set_reminder_tooltip (time_out, NULL);
       return;
     }
 
@@ -516,14 +550,42 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
       gchar *clock_text = time_out_format_clock_time (remaining);
       time_out_label_set_text_if_changed (time_out->reminder_label, clock_text);
       g_free (clock_text);
-      return;
+    }
+  else
+    {
+      gchar *text = time_out_format_panel_remaining (remaining,
+                                                     time_out->display_seconds);
+      time_out_label_set_text_if_changed (time_out->reminder_label, text);
+      g_free (text);
     }
 
+  /* The reminder group describes itself in its tooltip. It used to inherit the
+   * break group's tooltip from the shared event box, so hovering over the
+   * reminder showed the break countdown. */
   {
-    gchar *text = time_out_format_panel_remaining (remaining,
-                                                   time_out->display_seconds);
-    time_out_label_set_text_if_changed (time_out->reminder_label, text);
-    g_free (text);
+    /* The tooltip follows the same mode as the label: in clock mode it names
+     * the time of day ("Lunch - 13:00"), otherwise the remaining time
+     * ("Lunch - 0:25:10 left"). Showing a countdown under a label that reads
+     * "13:00" would contradict what is on screen. */
+    gchar *hint;
+
+    if (time_out->reminder_countdown_mode)
+      {
+        gchar *left = time_out_format_panel_remaining (remaining, TRUE);
+        hint = g_strdup_printf (_("%s - %s left"),
+                                chronoguard_alarm_get_name (alarm), left);
+        g_free (left);
+      }
+    else
+      {
+        gchar *clock_text = time_out_format_clock_time (remaining);
+        hint = g_strdup_printf ("%s - %s",
+                                chronoguard_alarm_get_name (alarm), clock_text);
+        g_free (clock_text);
+      }
+
+    time_out_set_reminder_tooltip (time_out, hint);
+    g_free (hint);
   }
 }
 
@@ -785,6 +847,11 @@ time_out_construct (XfcePanelPlugin *plugin)
   g_signal_connect (G_OBJECT (plugin), "free-data", G_CALLBACK (time_out_free), time_out);
   g_signal_connect (G_OBJECT (plugin), "size-changed", G_CALLBACK (time_out_size_changed), time_out);
   g_signal_connect (G_OBJECT (plugin), "configure-plugin", G_CALLBACK (time_out_configure), time_out);
+  /* The panel asks the plugin to save before it writes its own layout (logout,
+   * "save session", a panel restart from the settings dialog). Without this
+   * handler those events dropped every setting that had not been saved by a
+   * settings handler already, which is how a whole configuration could vanish. */
+  g_signal_connect (G_OBJECT (plugin), "save", G_CALLBACK (time_out_save_cb), time_out);
   g_signal_connect (G_OBJECT (plugin), "mode-changed", G_CALLBACK (time_out_mode_changed), time_out);
   g_signal_connect (G_OBJECT (plugin), "about", G_CALLBACK (time_out_about), NULL);
 
@@ -810,6 +877,7 @@ time_out_construct (XfcePanelPlugin *plugin)
               rc = xfce_rc_simple_open (filename, TRUE);
               if (G_LIKELY (rc != NULL))
                 {
+                  xfce_rc_set_group (rc, NULL);
                   restored = xfce_rc_read_int_entry (rc, "chronoguard-state-remaining-seconds", 0);
                   was_running = xfce_rc_read_bool_entry (rc, "chronoguard-state-running", FALSE);
                   xfce_rc_close (rc);
@@ -900,7 +968,7 @@ time_out_enabled_toggled (GtkCheckMenuItem *menu_item,
       time_out->prebreak_notified = FALSE;
 
       /* Update tooltips */
-      gtk_widget_set_tooltip_text(time_out->ebox, _("Paused"));
+      time_out_set_break_tooltip (time_out, _("Paused"));
       /* Pause break countdown */
       time_out_countdown_pause (time_out->break_countdown);
     }
@@ -1441,7 +1509,12 @@ time_out_configure (XfcePanelPlugin *plugin,
   /* ============================================================
    * Tab 3: Timed reminders (alarm engine UI)
    * ============================================================ */
-  page = chronoguard_alarm_ui_build_tab (time_out->alarm_engine, GTK_WINDOW (dialog));
+  /* The tab gets a save callback so a Start/Stop or an added reminder is
+   * written out immediately instead of waiting for the dialog to close. */
+  page = chronoguard_alarm_ui_build_tab (time_out->alarm_engine,
+                                         GTK_WINDOW (dialog),
+                                         (ChronoGuardSaveFunc) time_out_save_settings_cb,
+                                         time_out);
   gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Timed reminders")));
   gtk_widget_show (page);
 
@@ -1579,6 +1652,8 @@ time_out_lock_countdown_minutes_changed (GtkSpinButton *spin_button,
 
   /* Set plugin attribute */
   time_out->lock_countdown_seconds = gtk_spin_button_get_value_as_int (spin_button) * 60 + time_out->lock_countdown_seconds % 60;
+
+  time_out_save_settings (time_out);
 }
 
 static void
@@ -1590,6 +1665,8 @@ time_out_lock_countdown_seconds_changed (GtkSpinButton *spin_button,
 
   /* Set plugin attribute */
   time_out->lock_countdown_seconds = time_out->lock_countdown_seconds / 60 * 60 + gtk_spin_button_get_value_as_int (spin_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1602,6 +1679,8 @@ time_out_postpone_countdown_minutes_changed (GtkSpinButton *spin_button,
 
   /* Set plugin attribute */
   time_out->postpone_countdown_seconds = gtk_spin_button_get_value_as_int (spin_button) * 60 + time_out->postpone_countdown_seconds % 60;
+
+  time_out_save_settings (time_out);
 }
 
 static void
@@ -1613,6 +1692,8 @@ time_out_postpone_countdown_seconds_changed (GtkSpinButton *spin_button,
 
   /* Set plugin attribute */
   time_out->postpone_countdown_seconds = time_out->postpone_countdown_seconds / 60 * 60 +gtk_spin_button_get_value_as_int (spin_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1626,6 +1707,8 @@ time_out_allow_postpone_toggled (GtkToggleButton *toggle_button,
 
   /* Set postpone attribute */
   time_out->allow_postpone = gtk_toggle_button_get_active (toggle_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1654,6 +1737,8 @@ time_out_auto_resume_toggled (GtkToggleButton *toggle_button,
       gtk_widget_set_sensitive (spin, time_out->auto_resume &&
                                       time_out->resume_screensaver);
   }
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1673,6 +1758,8 @@ time_out_idle_detection_toggled (GtkToggleButton *toggle_button,
       if (time_out->enabled)
         time_out_countdown_resume (time_out->break_countdown);
     }
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1684,6 +1771,8 @@ time_out_strict_mode_toggled (GtkToggleButton *toggle_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->strict_mode = gtk_toggle_button_get_active (toggle_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1695,6 +1784,8 @@ time_out_idle_threshold_changed (GtkSpinButton *spin_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->idle_threshold_seconds = gtk_spin_button_get_value_as_int (spin_button) * 60;
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1706,6 +1797,8 @@ time_out_prebreak_changed (GtkSpinButton *spin_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->prebreak_seconds = gtk_spin_button_get_value_as_int (spin_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1723,6 +1816,8 @@ time_out_break_action_changed (GtkComboBox *combo,
   filebutton = g_object_get_data (G_OBJECT (time_out->plugin), "break-image-filebutton");
   if (filebutton != NULL)
     gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1749,6 +1844,8 @@ time_out_skip_disable_changed (GtkSpinButton *spin_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->skip_disable_seconds = gtk_spin_button_get_value_as_int (spin_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1760,6 +1857,8 @@ time_out_fade_in_toggled (GtkToggleButton *toggle_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->fade_in = gtk_toggle_button_get_active (toggle_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1771,6 +1870,8 @@ time_out_fade_duration_changed (GtkSpinButton *spin_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->fade_in_duration_ms = gtk_spin_button_get_value_as_int (spin_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1782,6 +1883,8 @@ time_out_random_messages_toggled (GtkToggleButton *toggle_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->random_messages = gtk_toggle_button_get_active (toggle_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1793,6 +1896,8 @@ time_out_persist_state_toggled (GtkToggleButton *toggle_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->persist_state = gtk_toggle_button_get_active (toggle_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1804,6 +1909,8 @@ time_out_allow_cancel_toggled (GtkToggleButton *toggle_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->allow_cancel = gtk_toggle_button_get_active (toggle_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1815,6 +1922,8 @@ time_out_cancel_window_changed (GtkSpinButton *spin_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->cancel_window_seconds = gtk_spin_button_get_value_as_int (spin_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1826,6 +1935,8 @@ time_out_postpone_window_changed (GtkSpinButton *spin_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->postpone_window_seconds = gtk_spin_button_get_value_as_int (spin_button);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1847,6 +1958,8 @@ time_out_resume_screensaver_toggled (GtkToggleButton *button,
   if (spin != NULL)
     gtk_widget_set_sensitive (spin, time_out->resume_screensaver &&
                                     time_out->auto_resume);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1859,6 +1972,8 @@ time_out_resume_idle_seconds_changed (GtkSpinButton *spin,
   g_return_if_fail (time_out != NULL);
 
   time_out->resume_idle_seconds = gtk_spin_button_get_value_as_int (spin);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -1932,6 +2047,11 @@ time_out_ui_language_changed (GtkComboBox   *combo,
       time_out->time_label != NULL)
     gtk_label_set_text (GTK_LABEL (time_out->time_label), _("Inactive"));
 
+  /* Persist before the dialog is rebuilt below: the rebuild closes the dialog
+   * through its response handler, but saving here as well means the language
+   * survives even if the rebuild never runs (crash, panel removed, logout). */
+  time_out_save_settings (time_out);
+
   /* Defer rebuilding so the combo's "changed" handler can return first. */
   g_idle_add (time_out_rebuild_configure_for_language, time_out);
 }
@@ -1959,6 +2079,8 @@ time_out_display_reminder_toggled (GtkToggleButton *button,
       else
         gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "");
     }
+
+  time_out_save_settings (time_out);
 }
 
 /* Panel break group: countdown (checked) or the break's clock time. */
@@ -1976,6 +2098,8 @@ time_out_break_countdown_mode_toggled (GtkToggleButton *button,
     time_out_update_panel_time_label (
         time_out,
         time_out_countdown_get_remaining (time_out->break_countdown));
+
+  time_out_save_settings (time_out);
 }
 
 /* Panel reminder group: countdown (checked) or the reminder's clock time. */
@@ -1988,6 +2112,7 @@ time_out_reminder_countdown_mode_toggled (GtkToggleButton *button,
 
   time_out->reminder_countdown_mode = gtk_toggle_button_get_active (button);
   time_out_refresh_reminder_display (time_out);
+  time_out_save_settings (time_out);
 }
 
 /* Break window language: independent from the interface language because the
@@ -2006,6 +2131,7 @@ time_out_break_window_language_changed (GtkComboBox   *combo,
   /* Apply immediately so the next break (and any visible one) uses it. */
   time_out_lock_screen_set_language (time_out->lock_screen,
                                      (TimeOutLang) time_out->break_window_language);
+  time_out_save_settings (time_out);
 }
 
 
@@ -2029,6 +2155,8 @@ time_out_display_time_toggled (GtkToggleButton *toggle_button,
     {
       gtk_toggle_button_set_active(toggle_button, TRUE);
     }
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -2042,6 +2170,11 @@ time_out_display_seconds_toggled (GtkToggleButton *toggle_button,
 
   /* Set display seconds attribute */
   time_out->display_seconds = gtk_toggle_button_get_active (toggle_button);
+
+  /* Every settings handler persists right away. Relying on the dialog's own
+   * response handler is not enough: the value lives in memory only until then,
+   * so closing the panel or a crash silently discarded it. */
+  time_out_save_settings (time_out);
 }
 
 
@@ -2055,6 +2188,7 @@ time_out_display_hours_toggled (GtkToggleButton *toggle_button,
 
   /* Set display hours attribute */
   time_out->display_hours = gtk_toggle_button_get_active (toggle_button);
+  time_out_save_settings (time_out);
 }
 
 
@@ -2076,6 +2210,8 @@ time_out_display_icon_toggled (GtkToggleButton *toggle_button,
     gtk_widget_hide (time_out->panel_icon);
   else
     gtk_toggle_button_set_active(toggle_button, TRUE);
+
+  time_out_save_settings (time_out);
 }
 
 
@@ -2137,6 +2273,12 @@ time_out_load_settings (TimeOutPlugin *time_out)
       /* Check if the file could be opened */
       if (G_LIKELY (rc != NULL))
         {
+          /* Read from the top level, not from whatever group the handle
+           * happened to open on. Without this the plain settings were searched
+           * for inside the last group in the file and every one of them came
+           * back as the default. */
+          xfce_rc_set_group (rc, NULL);
+
           /* Read settings */
           break_countdown_seconds = xfce_rc_read_int_entry (rc, "chronoguard-break-countdown-seconds", break_countdown_seconds);
           lock_countdown_seconds = xfce_rc_read_int_entry (rc, "chronoguard-lock-countdown-seconds", lock_countdown_seconds);
@@ -2240,6 +2382,23 @@ time_out_load_settings (TimeOutPlugin *time_out)
 
 
 static void
+time_out_save_settings_cb (gpointer user_data)
+{
+  time_out_save_settings ((TimeOutPlugin *) user_data);
+}
+
+/* Handler for the panel's "save" signal. The runtime countdown position is
+ * written as well, so a break in progress resumes instead of restarting. */
+static void
+time_out_save_cb (XfcePanelPlugin *plugin, TimeOutPlugin *time_out)
+{
+  (void) plugin;
+
+  time_out_save_settings (time_out);
+  time_out_persist_runtime_state (time_out);
+}
+
+static void
 time_out_save_settings (TimeOutPlugin *time_out)
 {
   XfceRc *rc;
@@ -2259,6 +2418,15 @@ time_out_save_settings (TimeOutPlugin *time_out)
       /* Check if the file could be opened */
       if (G_LIKELY (rc != NULL))
         {
+          /* XfceRc keeps a "current group" pointer that lands on the LAST group
+           * in the file when the handle is opened. Writing a top-level key
+           * without clearing it therefore appends that key to whatever group
+           * happens to be last -- the reminders are saved into groups, so the
+           * last one was "[chronoguard-alarm-1]" and every plain setting ended
+           * up inside it. The file then held the real values in the wrong
+           * place and the defaults at the top, so settings "did not save". */
+          xfce_rc_set_group (rc, NULL);
+
           /* Write settings */
           xfce_rc_write_int_entry (rc, "chronoguard-break-countdown-seconds", time_out->break_countdown_seconds);
           xfce_rc_write_int_entry (rc, "chronoguard-lock-countdown-seconds", time_out->lock_countdown_seconds);
@@ -2335,7 +2503,7 @@ time_out_check_idle (gpointer user_data)
         {
           time_out_countdown_pause (time_out->break_countdown);
           time_out->idle_paused = TRUE;
-          gtk_widget_set_tooltip_text (time_out->ebox, _("Paused (idle)"));
+          time_out_set_break_tooltip (time_out, _("Paused (idle)"));
           DBG ("idle for %d seconds, pausing break countdown", idle_seconds);
         }
     }
@@ -2445,6 +2613,10 @@ time_out_persist_runtime_state (TimeOutPlugin *time_out)
   rc = xfce_rc_simple_open (filename, FALSE);
   if (G_LIKELY (rc != NULL))
     {
+      /* Same as time_out_save_settings(): clear the inherited group first, or
+       * the runtime state lands inside the last reminder group. */
+      xfce_rc_set_group (rc, NULL);
+
       remaining = time_out_countdown_get_remaining (time_out->break_countdown);
       running = time_out_countdown_get_running (time_out->break_countdown) ||
                 time_out_countdown_get_paused (time_out->break_countdown);
@@ -2897,15 +3069,23 @@ time_out_break_countdown_update (TimeOutCountdown *countdown,
       time_out_show_prebreak_notice (time_out);
     }
 
-  /* Get the tooltip string (independent of the panel's display mode) */
-  long_time_string = time_out_countdown_seconds_to_string (seconds_remaining, TRUE, TRUE, FALSE);
+  /* Get the tooltip string (independent of the panel's display mode). The
+   * group is named explicitly: with two timers side by side, a bare
+   * "Time left: ..." does not say which one is being described. */
+  {
+    GString *remaining_text =
+        time_out_countdown_seconds_to_string (seconds_remaining, TRUE, TRUE, FALSE);
+    long_time_string = g_string_new (NULL);
+    g_string_printf (long_time_string, _("Next break: %s"), remaining_text->str);
+    g_string_free (remaining_text, TRUE);
+  }
 
   /* Set label text: either the remaining time or the clock time of the break */
   time_out_update_panel_time_label (time_out, seconds_remaining);
 
   /* Update tooltips */
   if (time_out_countdown_get_running (countdown) && time_out->enabled)
-    gtk_widget_set_tooltip_text (time_out->ebox, long_time_string->str);
+    time_out_set_break_tooltip (time_out, long_time_string->str);
 
   /* Free time strings */
   g_string_free (long_time_string, TRUE);
@@ -2935,10 +3115,15 @@ time_out_lock_countdown_update (TimeOutCountdown *countdown,
   g_return_if_fail (time_out != NULL);
 
 
-  /* Update tooltips */
+  /* During the break itself the group counts the break down, not the next
+   * work interval, so it gets its own wording instead of "Next break". */
   long_time_string = time_out_countdown_seconds_to_string (seconds_remaining, TRUE, TRUE, FALSE);
   if (time_out_countdown_get_running (countdown))
-    gtk_widget_set_tooltip_text (time_out->ebox, long_time_string->str);
+    {
+      gchar *hint = g_strdup_printf (_("Break: %s left"), long_time_string->str);
+      time_out_set_break_tooltip (time_out, hint);
+      g_free (hint);
+    }
 
   /* Update lock screen */
   time_out_lock_screen_set_display_seconds (time_out->lock_screen, time_out->display_seconds);
