@@ -71,4 +71,4 @@ xfce4-panel -r
 
 ## 反馈
 
-问题与建议请提交到：<https://github.com/ramble/chronoguard/issues>（如仓库地址变更，以实际地址为准）。
+问题与建议请提交到：<https://github.com/Ramble-sudo/chronoguard/issues>（如仓库地址变更，以实际地址为准）。
