@@ -48,6 +48,15 @@ Major UI redesign and timed reminders:
   countdown is one-shot unless "Restart automatically after it fires" is
   checked. The add/edit dialog relabels the checkbox to match the kind, and
   rc files written by older versions keep their previous behaviour.
+- New third trigger mode: "Repeat on a fixed interval", i.e. every N minutes,
+  hours, days, weeks, months or years. Minutes/hours/days/weeks align to a
+  fixed grid so "every 30 minutes" fires at :00 and :30 instead of drifting
+  with the tick latency; months and years walk the real calendar, so "every
+  1 month" goes from 31 January to 28/29 February rather than sliding into
+  March. Interval reminders are repeating by nature, so the repeat checkbox
+  hides itself for them.
+- Remaining times of a day or more are shown as "5d 15:40" instead of
+  "135:40", which is unreadable at a glance.
 
 1.0.0 (2026-12-11)
 =====

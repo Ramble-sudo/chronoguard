@@ -32,6 +32,9 @@ typedef struct
   GtkWidget              *spin_ch, *spin_cm, *spin_cs; /* countdown h:m:s */
   GtkWidget              *rb_alarmtime;
   GtkWidget              *spin_ah, *spin_am;          /* alarm time h:m */
+  GtkWidget              *rb_interval;
+  GtkWidget              *spin_interval;              /* interval amount */
+  GtkWidget              *combo_unit;                 /* interval unit */
   GtkWidget              *cb_utc;
 
   GtkWidget              *cb_autostart;
@@ -87,15 +90,22 @@ alarm_state_text (AlarmState state)
 static gchar *
 format_alarm_kind (ChronoGuardAlarm *alarm)
 {
-  if (chronoguard_alarm_get_repeat (alarm))
+  switch (chronoguard_alarm_get_mode (alarm))
     {
-      if (!chronoguard_alarm_get_is_countdown (alarm))
-        return g_strdup (_("Every day"));
-      return g_strdup (_("Repeats"));
-    }
+      case CHRONOGUARD_ALARM_INTERVAL:
+        /* "Every 30 minutes" is already a schedule; the Type column should say
+         * that it recurs rather than repeat the interval. */
+        return g_strdup (_("Recurring"));
 
-  return g_strdup (chronoguard_alarm_get_is_countdown (alarm)
-                     ? _("One-shot") : _("Once"));
+      case CHRONOGUARD_ALARM_TIME_OF_DAY:
+        return g_strdup (chronoguard_alarm_get_repeat (alarm) ? _("Every day")
+                                                             : _("Once"));
+
+      case CHRONOGUARD_ALARM_COUNTDOWN:
+      default:
+        return g_strdup (chronoguard_alarm_get_repeat (alarm) ? _("Repeats")
+                                                             : _("One-shot"));
+    }
 }
 
 /* Colour the status cell according to the state word in it. Deriving the colour
@@ -126,17 +136,67 @@ status_cell_data_func (GtkTreeViewColumn *col, GtkCellRenderer *renderer,
     }
 }
 
-/* Compact h:mm:ss / mm:ss form used for the live remaining time. */
+/* Compact h:mm:ss / mm:ss form used for the live remaining time. Durations of
+ * a day or more switch to "3d 05:20" because "135:41:02" for a weekly reminder
+ * is hard to read at a glance. */
 static gchar *
 format_remaining_time (gint seconds)
 {
   if (seconds < 0)
     seconds = 0;
 
+  if (seconds >= 24 * 60 * 60)
+    return g_strdup_printf ("%dd %02d:%02d", seconds / (24 * 60 * 60),
+                            (seconds % (24 * 60 * 60)) / 3600,
+                            (seconds % 3600) / 60);
+
   if (seconds >= 3600)
     return g_strdup_printf ("%d:%02d:%02d", seconds / 3600,
                             (seconds % 3600) / 60, seconds % 60);
   return g_strdup_printf ("%d:%02d", seconds / 60, seconds % 60);
+}
+
+/* Localized name of an interval unit, in the plural form used by "every N ...".
+ * Singular is not needed: the amount is always part of the sentence. */
+static const gchar *
+interval_unit_name (ChronoGuardAlarmUnit unit)
+{
+  switch (unit)
+    {
+      case CHRONOGUARD_UNIT_MINUTES: return _("minutes");
+      case CHRONOGUARD_UNIT_HOURS:   return _("hours");
+      case CHRONOGUARD_UNIT_DAYS:    return _("days");
+      case CHRONOGUARD_UNIT_WEEKS:   return _("weeks");
+      case CHRONOGUARD_UNIT_MONTHS:  return _("months");
+      case CHRONOGUARD_UNIT_YEARS:
+      default:                       return _("years");
+    }
+}
+
+/* "every 30 minutes" / "every 1 hours" is avoided by giving the amount its own
+ * noun when it is one: "every minute", "every hour", and so on. */
+static gchar *
+format_interval (ChronoGuardAlarm *alarm)
+{
+  const gchar *amount = _("every %d %s");
+  gint n = chronoguard_alarm_get_time (alarm);
+  ChronoGuardAlarmUnit unit = chronoguard_alarm_get_interval_unit (alarm);
+
+  if (n == 1)
+    {
+      switch (unit)
+        {
+          case CHRONOGUARD_UNIT_MINUTES: return g_strdup (_("every minute"));
+          case CHRONOGUARD_UNIT_HOURS:   return g_strdup (_("every hour"));
+          case CHRONOGUARD_UNIT_DAYS:    return g_strdup (_("every day"));
+          case CHRONOGUARD_UNIT_WEEKS:   return g_strdup (_("every week"));
+          case CHRONOGUARD_UNIT_MONTHS:  return g_strdup (_("every month"));
+          case CHRONOGUARD_UNIT_YEARS:
+          default:                       return g_strdup (_("every year"));
+        }
+    }
+
+  return g_strdup_printf (amount, n, interval_unit_name (unit));
 }
 
 /* Format the alarm time for the list view.
@@ -147,7 +207,10 @@ format_remaining_time (gint seconds)
  *
  * A countdown only shows the remaining time while it runs. Its configured value
  * would repeat the same information ("0h 10m 00s -> 9:59"), so it is shown only
- * when the reminder is idle. */
+ * when the reminder is idle.
+ *
+ * An interval reminder shows its schedule and the time left, e.g.
+ * "every 30 minutes -> 0:12". */
 static gchar *
 format_alarm_time (ChronoGuardAlarm *alarm)
 {
@@ -155,6 +218,20 @@ format_alarm_time (ChronoGuardAlarm *alarm)
   gchar *configured;
   gchar *left;
   gchar *result;
+
+  if (chronoguard_alarm_get_mode (alarm) == CHRONOGUARD_ALARM_INTERVAL)
+    {
+      configured = format_interval (alarm);
+
+      if (remaining < 0)
+        return configured;
+
+      left = format_remaining_time (remaining);
+      result = g_strdup_printf ("%s \342\206\222 %s", configured, left);
+      g_free (configured);
+      g_free (left);
+      return result;
+    }
 
   if (chronoguard_alarm_get_is_countdown (alarm))
     {
@@ -209,24 +286,55 @@ fill_next_combo (GtkComboBoxText *combo, ChronoGuardAlarmEngine *engine,
   (void) selected_index;
 }
 
+/* Which of the three time mode rows is currently selected. */
+static ChronoGuardAlarmMode
+dialog_selected_mode (AlarmDialogData *data)
+{
+  if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->rb_interval)))
+    return CHRONOGUARD_ALARM_INTERVAL;
+
+  if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->rb_alarmtime)))
+    return CHRONOGUARD_ALARM_TIME_OF_DAY;
+
+  return CHRONOGUARD_ALARM_COUNTDOWN;
+}
+
 static void
 on_countdown_toggled (GtkToggleButton *button, AlarmDialogData *data)
 {
-  gboolean countdown = gtk_toggle_button_get_active (button);
+  ChronoGuardAlarmMode mode = dialog_selected_mode (data);
+  gboolean countdown = (mode == CHRONOGUARD_ALARM_COUNTDOWN);
+  gboolean alarmtime = (mode == CHRONOGUARD_ALARM_TIME_OF_DAY);
+  gboolean interval = (mode == CHRONOGUARD_ALARM_INTERVAL);
+
   gtk_widget_set_sensitive (data->spin_ch, countdown);
   gtk_widget_set_sensitive (data->spin_cm, countdown);
   gtk_widget_set_sensitive (data->spin_cs, countdown);
-  gtk_widget_set_sensitive (data->spin_ah, !countdown);
-  gtk_widget_set_sensitive (data->spin_am, !countdown);
-  gtk_widget_set_sensitive (data->cb_utc, !countdown);
+  gtk_widget_set_sensitive (data->spin_ah, alarmtime);
+  gtk_widget_set_sensitive (data->spin_am, alarmtime);
+  gtk_widget_set_sensitive (data->cb_utc, alarmtime);
+  gtk_widget_set_sensitive (data->spin_interval, interval);
+  gtk_widget_set_sensitive (data->combo_unit, interval);
 
-  /* The repeat checkbox means different things for the two kinds, so retitle it
-   * instead of leaving a generic label the user has to interpret. */
+  /* An interval reminder is repeating by definition, so the repeat checkbox would
+   * be redundant: hide it instead of showing a greyed-out control whose "off"
+   * state would suggest it could be turned off. */
   if (data->cb_repeat != NULL)
-    gtk_button_set_label (GTK_BUTTON (data->cb_repeat),
-                          countdown
-                            ? _("Restart automatically after it fires")
-                            : _("Repeat every day at this time"));
+    {
+      gtk_widget_set_no_show_all (data->cb_repeat, interval);
+      gtk_widget_set_visible (data->cb_repeat, !interval);
+      gtk_widget_set_sensitive (data->cb_repeat, !interval);
+
+      if (interval)
+        gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_repeat), TRUE);
+      else
+        gtk_button_set_label (GTK_BUTTON (data->cb_repeat),
+                              countdown
+                                ? _("Restart automatically after it fires")
+                                : _("Repeat every day at this time"));
+    }
+
+  (void) button;
 }
 
 /* Build the add/edit alarm dialog. */
@@ -302,32 +410,72 @@ build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
   gtk_box_pack_start (GTK_BOX (hbox), data->spin_am, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (hbox), data->cb_utc, FALSE, FALSE, 6);
 
+  /* Interval radio + amount + unit */
+  data->rb_interval = gtk_radio_button_new_with_label (
+      gtk_radio_button_get_group (GTK_RADIO_BUTTON (data->rb_countdown)),
+      _("Repeat on a fixed interval"));
+  gtk_box_pack_start (GTK_BOX (vbox), data->rb_interval, FALSE, FALSE, 0);
+
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_margin_start (hbox, 24);
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (hbox), gtk_label_new (_("Every")), FALSE, FALSE, 0);
+  data->spin_interval = gtk_spin_button_new_with_range (1, 999, 1);
+  gtk_box_pack_start (GTK_BOX (hbox), data->spin_interval, FALSE, FALSE, 0);
+  data->combo_unit = gtk_combo_box_text_new ();
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (data->combo_unit), _("minutes"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (data->combo_unit), _("hours"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (data->combo_unit), _("days"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (data->combo_unit), _("weeks"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (data->combo_unit), _("months"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (data->combo_unit), _("years"));
+  gtk_combo_box_set_active (GTK_COMBO_BOX (data->combo_unit), 0);
+  gtk_box_pack_start (GTK_BOX (hbox), data->combo_unit, FALSE, FALSE, 0);
+
   /* Initialize time widgets from alarm */
   if (is_edit)
     {
       gint t = chronoguard_alarm_get_time (alarm);
-      if (chronoguard_alarm_get_is_countdown (alarm))
+
+      switch (chronoguard_alarm_get_mode (alarm))
         {
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ch), t / 3600);
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cm), (t % 3600) / 60);
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cs), t % 60);
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ah), 0);
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_am), 0);
+          case CHRONOGUARD_ALARM_INTERVAL:
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_interval), t);
+            gtk_combo_box_set_active (GTK_COMBO_BOX (data->combo_unit),
+                                      (gint) chronoguard_alarm_get_interval_unit (alarm));
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ch), 0);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cm), 5);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cs), 0);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ah), 8);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_am), 0);
+            break;
+
+          case CHRONOGUARD_ALARM_TIME_OF_DAY:
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ah), t / 60);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_am), t % 60);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ch), 0);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cm), 0);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cs), 0);
+            gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_utc),
+                                          chronoguard_alarm_get_is_utc (alarm));
+            break;
+
+          case CHRONOGUARD_ALARM_COUNTDOWN:
+          default:
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ch), t / 3600);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cm), (t % 3600) / 60);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cs), t % 60);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ah), 0);
+            gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_am), 0);
+            break;
         }
-      else
-        {
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ah), t / 60);
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_am), t % 60);
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ch), 0);
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cm), 0);
-          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cs), 0);
-          gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_utc),
-                                        chronoguard_alarm_get_is_utc (alarm));
-        }
+
       gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->rb_countdown),
-                                    chronoguard_alarm_get_is_countdown (alarm));
+          chronoguard_alarm_get_mode (alarm) == CHRONOGUARD_ALARM_COUNTDOWN);
       gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->rb_alarmtime),
-                                    !chronoguard_alarm_get_is_countdown (alarm));
+          chronoguard_alarm_get_mode (alarm) == CHRONOGUARD_ALARM_TIME_OF_DAY);
+      gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->rb_interval),
+          chronoguard_alarm_get_mode (alarm) == CHRONOGUARD_ALARM_INTERVAL);
     }
   else
     {
@@ -336,9 +484,18 @@ build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
       gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cs), 0);
       gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ah), 8);
       gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_am), 0);
+      gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_interval), 30);
+      gtk_combo_box_set_active (GTK_COMBO_BOX (data->combo_unit), 0);
       gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->rb_countdown), TRUE);
     }
+  /* All three radios drive the same handler: whichever becomes active last
+   * wins, so connecting each one keeps the widget sensitivity in sync no matter
+   * how the mode was changed. */
   g_signal_connect (data->rb_countdown, "toggled",
+                    G_CALLBACK (on_countdown_toggled), data);
+  g_signal_connect (data->rb_alarmtime, "toggled",
+                    G_CALLBACK (on_countdown_toggled), data);
+  g_signal_connect (data->rb_interval, "toggled",
                     G_CALLBACK (on_countdown_toggled), data);
   on_countdown_toggled (GTK_TOGGLE_BUTTON (data->rb_countdown), data);
 
@@ -383,9 +540,9 @@ build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
                         chronoguard_alarm_get_message (alarm));
   gtk_box_pack_start (GTK_BOX (hbox), data->message_entry, TRUE, TRUE, 0);
 
-  /* Repeat after firing. The label is set right after creation because
-   * on_countdown_toggled() already ran while this widget did not exist yet, and
-   * its NULL guard means the label was never adapted. */
+  /* Repeat after firing. on_countdown_toggled() already ran while this widget did
+   * not exist yet (it bails out on a NULL cb_repeat), so the sensitive state and
+   * the label have to be applied explicitly once the widget is there. */
   data->cb_repeat = gtk_check_button_new ();
   if (is_edit)
     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_repeat),
@@ -393,11 +550,10 @@ build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
   else
     /* A fresh countdown is a one-shot: the user asks for a repeat explicitly. */
     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_repeat), FALSE);
-  gtk_button_set_label (GTK_BUTTON (data->cb_repeat),
-                        gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->rb_countdown))
-                          ? _("Restart automatically after it fires")
-                          : _("Repeat every day at this time"));
   gtk_box_pack_start (GTK_BOX (vbox), data->cb_repeat, FALSE, FALSE, 0);
+
+  /* Now that it exists, let the mode handler set its label and enabled state. */
+  on_countdown_toggled (GTK_TOGGLE_BUTTON (data->rb_countdown), data);
 
   /* Auto start */
   data->cb_autostart = gtk_check_button_new_with_label (_("Start automatically when panel loads"));
@@ -448,33 +604,57 @@ read_alarm_dialog (AlarmDialogData *data, ChronoGuardAlarm *alarm)
   const gchar *command = gtk_entry_get_text (GTK_ENTRY (data->command_entry));
   const gchar *info = gtk_entry_get_text (GTK_ENTRY (data->info_entry));
   const gchar *message = gtk_entry_get_text (GTK_ENTRY (data->message_entry));
-  gboolean countdown = gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->rb_countdown));
+  gboolean countdown;
+  ChronoGuardAlarmMode mode;
 
   chronoguard_alarm_set_name (alarm, name);
   chronoguard_alarm_set_command (alarm, command);
   chronoguard_alarm_set_info (alarm, info);
   chronoguard_alarm_set_message (alarm, message);
-  chronoguard_alarm_set_is_countdown (alarm, countdown);
+
+  /* The mode must be stored before the repeat flag: set_mode() retunes the
+   * repeat default when the kind changes, which would otherwise overwrite the
+   * user's choice. */
+  mode = dialog_selected_mode (data);
+  chronoguard_alarm_set_mode (alarm, mode);
+  countdown = (mode == CHRONOGUARD_ALARM_COUNTDOWN);
+
   chronoguard_alarm_set_auto_start (
       alarm, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->cb_autostart)));
   chronoguard_alarm_set_repeat (
       alarm, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->cb_repeat)));
 
-  if (countdown)
+  switch (mode)
     {
-      gint h = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_ch));
-      gint m = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_cm));
-      gint s = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_cs));
-      chronoguard_alarm_set_time (alarm, h * 3600 + m * 60 + s);
+      case CHRONOGUARD_ALARM_INTERVAL:
+        chronoguard_alarm_set_time (alarm,
+            gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_interval)));
+        chronoguard_alarm_set_interval_unit (alarm,
+            (ChronoGuardAlarmUnit) gtk_combo_box_get_active (GTK_COMBO_BOX (data->combo_unit)));
+        break;
+
+      case CHRONOGUARD_ALARM_TIME_OF_DAY:
+        {
+          gint h = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_ah));
+          gint m = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_am));
+          chronoguard_alarm_set_is_utc (
+              alarm, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->cb_utc)));
+          chronoguard_alarm_set_time (alarm, h * 60 + m);
+        }
+        break;
+
+      case CHRONOGUARD_ALARM_COUNTDOWN:
+      default:
+        {
+          gint h = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_ch));
+          gint m = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_cm));
+          gint s = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_cs));
+          chronoguard_alarm_set_time (alarm, h * 3600 + m * 60 + s);
+        }
+        break;
     }
-  else
-    {
-      gint h = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_ah));
-      gint m = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_am));
-      chronoguard_alarm_set_is_utc (
-          alarm, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->cb_utc)));
-      chronoguard_alarm_set_time (alarm, h * 60 + m);
-    }
+
+  (void) countdown;
 
   /* Resolve the "next alarm" combo selection back to an alarm pointer.
    * Combo position 0 = None; position N = the N-th non-self alarm. */
@@ -706,12 +886,13 @@ on_refresh_tick (gpointer user_data)
       /* Every field that the status and kind columns are derived from must be
        * part of the signature, otherwise a change in one of them would not
        * trigger a repaint. */
-      g_string_append_printf (sig, "%p:%d:%d:%d:%d:%d:%s;", (void *) alarm,
+      g_string_append_printf (sig, "%p:%d:%d:%d:%d:%d:%d:%s;", (void *) alarm,
                               chronoguard_alarm_get_timer_on (alarm),
                               chronoguard_alarm_get_is_paused (alarm),
                               chronoguard_alarm_get_fired (alarm),
                               chronoguard_alarm_get_repeat (alarm),
-                              chronoguard_alarm_get_is_countdown (alarm),
+                              (gint) chronoguard_alarm_get_mode (alarm),
+                              (gint) chronoguard_alarm_get_interval_unit (alarm),
                               chronoguard_alarm_get_name (alarm));
     }
 

@@ -47,13 +47,48 @@ void              chronoguard_alarm_set_info       (ChronoGuardAlarm *alarm, con
 const gchar      *chronoguard_alarm_get_message    (ChronoGuardAlarm *alarm);
 void              chronoguard_alarm_set_message    (ChronoGuardAlarm *alarm, const gchar *message);
 
-/* time is either a countdown in seconds, or a wall-clock time in minutes
- * (hour*60+minute) depending on is_countdown. */
+/* How the reminder decides when it fires. */
+typedef enum
+{
+  /* Fire once after a fixed duration (seconds). */
+  CHRONOGUARD_ALARM_COUNTDOWN = 0,
+  /* Fire at a wall-clock time of day, stored as minutes since midnight. */
+  CHRONOGUARD_ALARM_TIME_OF_DAY,
+  /* Fire every N minutes/hours/days/weeks/months/years. The amount lives in
+   * `time` and the unit in `interval_unit`. */
+  CHRONOGUARD_ALARM_INTERVAL
+} ChronoGuardAlarmMode;
+
+/* Unit of an interval reminder. Month and year are calendar units: they are
+ * walked with GDateTime instead of being converted to a fixed number of
+ * seconds, so "every 1 month" stays on the same day of the month instead of
+ * drifting by 28-31 days. */
+typedef enum
+{
+  CHRONOGUARD_UNIT_MINUTES = 0,
+  CHRONOGUARD_UNIT_HOURS,
+  CHRONOGUARD_UNIT_DAYS,
+  CHRONOGUARD_UNIT_WEEKS,
+  CHRONOGUARD_UNIT_MONTHS,
+  CHRONOGUARD_UNIT_YEARS
+} ChronoGuardAlarmUnit;
+
+/* `time` is a countdown in seconds, a wall-clock time in minutes
+ * (hour*60+minute), or an interval amount, depending on the mode. */
 gint              chronoguard_alarm_get_time       (ChronoGuardAlarm *alarm);
 void              chronoguard_alarm_set_time       (ChronoGuardAlarm *alarm, gint time);
 
+ChronoGuardAlarmMode chronoguard_alarm_get_mode   (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_mode       (ChronoGuardAlarm *alarm, ChronoGuardAlarmMode mode);
+
+/* Kept for the many call sites that only distinguish "duration" from
+ * "clock time"; an interval reminder is not a countdown. */
 gboolean          chronoguard_alarm_get_is_countdown (ChronoGuardAlarm *alarm);
 void              chronoguard_alarm_set_is_countdown (ChronoGuardAlarm *alarm, gboolean value);
+
+ChronoGuardAlarmUnit chronoguard_alarm_get_interval_unit (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_interval_unit (ChronoGuardAlarm *alarm,
+                                                       ChronoGuardAlarmUnit unit);
 
 gboolean          chronoguard_alarm_get_is_utc     (ChronoGuardAlarm *alarm);
 void              chronoguard_alarm_set_is_utc     (ChronoGuardAlarm *alarm, gboolean value);

@@ -36,8 +36,9 @@ struct _ChronoGuardAlarm
   gchar    *command;
   gchar    *info;
   gchar    *message;           /* notification text shown when it fires */
-  gint      time;              /* countdown seconds, or wall-clock minutes */
-  gboolean  is_countdown;
+  gint      time;              /* seconds, wall-clock minutes, or interval amount */
+  ChronoGuardAlarmMode mode;
+  ChronoGuardAlarmUnit interval_unit;
   gboolean  is_utc;
   gboolean  auto_start;
 
@@ -92,7 +93,8 @@ chronoguard_alarm_new (const gchar *name)
   alarm->info = g_strdup ("");
   alarm->message = g_strdup ("");
   alarm->time = 300;
-  alarm->is_countdown = TRUE;
+  alarm->mode = CHRONOGUARD_ALARM_COUNTDOWN;
+  alarm->interval_unit = CHRONOGUARD_UNIT_MINUTES;
   alarm->is_utc = FALSE;
   alarm->auto_start = FALSE;
   alarm->repeat = FALSE;
@@ -192,25 +194,54 @@ chronoguard_alarm_set_time (ChronoGuardAlarm *alarm, gint time)
   alarm->time = time;
 }
 
+ChronoGuardAlarmMode
+chronoguard_alarm_get_mode (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->mode : CHRONOGUARD_ALARM_COUNTDOWN;
+}
+
+void
+chronoguard_alarm_set_mode (ChronoGuardAlarm *alarm, ChronoGuardAlarmMode mode)
+{
+  g_return_if_fail (alarm != NULL);
+
+  /* Switching the kind of reminder retunes the repeat default, because the
+   * three kinds differ in what "firing once" means: a time-of-day reminder
+   * naturally recurs every day, a plain countdown is normally one-shot, and an
+   * interval reminder is repeating by definition (that is what "every N"
+   * means). Without this an edited alarm could keep a repeat flag that
+   * contradicts its new type. */
+  if (alarm->mode != mode)
+    alarm->repeat = (mode != CHRONOGUARD_ALARM_COUNTDOWN);
+
+  alarm->mode = mode;
+}
+
 gboolean
 chronoguard_alarm_get_is_countdown (ChronoGuardAlarm *alarm)
 {
-  return alarm != NULL ? alarm->is_countdown : TRUE;
+  return alarm == NULL || alarm->mode == CHRONOGUARD_ALARM_COUNTDOWN;
 }
 
 void
 chronoguard_alarm_set_is_countdown (ChronoGuardAlarm *alarm, gboolean value)
 {
   g_return_if_fail (alarm != NULL);
+  chronoguard_alarm_set_mode (alarm, value ? CHRONOGUARD_ALARM_COUNTDOWN
+                                            : CHRONOGUARD_ALARM_TIME_OF_DAY);
+}
 
-  /* Switching the kind of reminder retunes the repeat default: a time-of-day
-   * reminder naturally recurs every day, a countdown is normally one-shot.
-   * Without this an edited alarm could keep a repeat flag that contradicts
-   * its new type. */
-  if (alarm->is_countdown != value)
-    alarm->repeat = !value;
+ChronoGuardAlarmUnit
+chronoguard_alarm_get_interval_unit (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->interval_unit : CHRONOGUARD_UNIT_MINUTES;
+}
 
-  alarm->is_countdown = value;
+void
+chronoguard_alarm_set_interval_unit (ChronoGuardAlarm *alarm, ChronoGuardAlarmUnit unit)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->interval_unit = unit;
 }
 
 gboolean
@@ -584,37 +615,140 @@ alarm_repeat_command (gpointer data)
   return TRUE;
 }
 
+/* Seconds covered by one unit of an interval reminder, for the units that have
+ * a fixed length. Month and year return -1 because their length varies; they
+ * are walked with GDateTime instead. */
+static gint
+interval_unit_seconds (ChronoGuardAlarmUnit unit)
+{
+  switch (unit)
+    {
+      case CHRONOGUARD_UNIT_MINUTES: return 60;
+      case CHRONOGUARD_UNIT_HOURS:   return 60 * 60;
+      case CHRONOGUARD_UNIT_DAYS:    return 24 * 60 * 60;
+      case CHRONOGUARD_UNIT_WEEKS:   return 7 * 24 * 60 * 60;
+      case CHRONOGUARD_UNIT_MONTHS:
+      case CHRONOGUARD_UNIT_YEARS:
+      default:                       return -1;
+    }
+}
+
+/* Number of seconds from `now` until the next multiple of the interval.
+ *
+ * The delay is computed against the wall clock instead of simply returning the
+ * interval, so the firing times stay on a fixed grid: "every 30 minutes" fires
+ * at :00 and :30 rather than drifting later by the tick latency on every
+ * round. A remainder of 0 (we are exactly on a boundary) means the next
+ * occurrence is one full interval away, not zero - returning 0 would make the
+ * reminder fire, restart, compute 0 again and fire once per second.
+ */
+static gint
+interval_seconds_until_next_fixed (ChronoGuardAlarm *alarm)
+{
+  gint unit_seconds = interval_unit_seconds (alarm->interval_unit);
+  gint step = alarm->time * unit_seconds;
+  GDateTime *now;
+  gint64 now_secs;
+  gint remainder;
+
+  if (step <= 0)
+    return 0;
+
+  now = alarm->is_utc ? g_date_time_new_now_utc () : g_date_time_new_now_local ();
+  now_secs = g_date_time_to_unix (now);
+  g_date_time_unref (now);
+
+  remainder = (gint) (((now_secs % step) + step) % step);
+
+  if (remainder == 0)
+    return step;
+
+  return step - remainder;
+}
+
+/* Seconds until the next calendar occurrence of a month/year interval.
+ *
+ * Month lengths vary, so adding N*30 days would slowly rotate the reminder
+ * through the calendar. GDateTime walks real calendar months and clamps the
+ * day (31 Jan + 1 month is 28/29 Feb), which is what a user means by "every
+ * month".
+ */
+static gint
+interval_seconds_until_next_calendar (ChronoGuardAlarm *alarm)
+{
+  GDateTime *now, *next;
+  gint amount = alarm->time;
+  gint64 diff;
+
+  if (amount <= 0)
+    return 0;
+
+  now = alarm->is_utc ? g_date_time_new_now_utc () : g_date_time_new_now_local ();
+
+  if (alarm->interval_unit == CHRONOGUARD_UNIT_MONTHS)
+    next = g_date_time_add_months (now, amount);
+  else
+    next = g_date_time_add_years (now, amount);
+
+  diff = g_date_time_difference (next, now) / G_TIME_SPAN_SECOND;
+
+  g_date_time_unref (next);
+  g_date_time_unref (now);
+
+  /* Round up so we never land a fraction of a second before the target. */
+  return (gint) diff;
+}
+
+static gint
+interval_seconds_until_next (ChronoGuardAlarm *alarm)
+{
+  if (alarm->interval_unit == CHRONOGUARD_UNIT_MONTHS
+      || alarm->interval_unit == CHRONOGUARD_UNIT_YEARS)
+    return interval_seconds_until_next_calendar (alarm);
+
+  return interval_seconds_until_next_fixed (alarm);
+}
+
 void
 chronoguard_alarm_engine_start_alarm (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
 {
-  gint timeout_period;
-  GDateTime *now;
-  gint cur_h, cur_m, cur_s;
+  gint timeout_period = 0;
 
   g_return_if_fail (engine != NULL && alarm != NULL);
 
   if (alarm->timer_on && alarm->timer != NULL)
     g_timer_destroy (alarm->timer);
 
-  if (alarm->is_countdown)
+  switch (alarm->mode)
     {
-      timeout_period = alarm->time;
-    }
-  else
-    {
-      now = alarm->is_utc ? g_date_time_new_now_utc () : g_date_time_new_now_local ();
-      cur_h = g_date_time_get_hour (now);
-      cur_m = g_date_time_get_minute (now);
-      cur_s = g_date_time_get_second (now);
-      g_date_time_unref (now);
-      timeout_period = alarm->time * 60 - ((cur_h * 60 + cur_m) * 60 + cur_s);
+      case CHRONOGUARD_ALARM_COUNTDOWN:
+        timeout_period = alarm->time;
+        break;
 
-      /* "Now or in the past" means the next occurrence, one day later. The
-       * comparison must be <= 0, not < 0: with == 0 the 1-second fallback
-       * below would fire the alarm, restart it, compute 0 again and fire once
-       * per second forever. */
-      if (timeout_period <= 0)
-        timeout_period += 24 * 60 * 60;
+      case CHRONOGUARD_ALARM_TIME_OF_DAY:
+        {
+          GDateTime *now;
+          gint cur_h, cur_m, cur_s;
+
+          now = alarm->is_utc ? g_date_time_new_now_utc () : g_date_time_new_now_local ();
+          cur_h = g_date_time_get_hour (now);
+          cur_m = g_date_time_get_minute (now);
+          cur_s = g_date_time_get_second (now);
+          g_date_time_unref (now);
+          timeout_period = alarm->time * 60 - ((cur_h * 60 + cur_m) * 60 + cur_s);
+
+          /* "Now or in the past" means the next occurrence, one day later. The
+           * comparison must be <= 0, not < 0: with == 0 the 1-second fallback
+           * below would fire the alarm, restart it, compute 0 again and fire once
+           * per second forever. */
+          if (timeout_period <= 0)
+            timeout_period += 24 * 60 * 60;
+        }
+        break;
+
+      case CHRONOGUARD_ALARM_INTERVAL:
+        timeout_period = interval_seconds_until_next (alarm);
+        break;
     }
 
   /* A countdown configured as 0 would otherwise never fire. */
@@ -844,7 +978,9 @@ chronoguard_alarm_engine_save (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
       xfce_rc_write_entry (rc, "info", alarm->info ? alarm->info : "");
       xfce_rc_write_entry (rc, "message", alarm->message ? alarm->message : "");
       xfce_rc_write_int_entry (rc, "time", alarm->time);
-      xfce_rc_write_bool_entry (rc, "is_countdown", alarm->is_countdown);
+      xfce_rc_write_int_entry (rc, "mode", (gint) alarm->mode);
+      xfce_rc_write_int_entry (rc, "interval-unit", (gint) alarm->interval_unit);
+      xfce_rc_write_bool_entry (rc, "is_countdown", alarm->mode == CHRONOGUARD_ALARM_COUNTDOWN);
       xfce_rc_write_bool_entry (rc, "is_utc", alarm->is_utc);
       xfce_rc_write_bool_entry (rc, "autostart", alarm->auto_start);
       xfce_rc_write_bool_entry (rc, "repeat", alarm->repeat);
@@ -893,8 +1029,35 @@ chronoguard_alarm_engine_load (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
             alarm, xfce_rc_read_entry (rc, "message", ""));
         chronoguard_alarm_set_time (
             alarm, xfce_rc_read_int_entry (rc, "time", 0));
-        chronoguard_alarm_set_is_countdown (
-            alarm, xfce_rc_read_bool_entry (rc, "is_countdown", TRUE));
+
+        /* "mode" did not exist in older files; they only stored the boolean
+         * "is_countdown", so that value decides the mode in that case. */
+        {
+          ChronoGuardAlarmMode mode;
+
+          if (xfce_rc_has_entry (rc, "mode"))
+            {
+              gint raw = xfce_rc_read_int_entry (rc, "mode", 0);
+              if (raw < CHRONOGUARD_ALARM_COUNTDOWN || raw > CHRONOGUARD_ALARM_INTERVAL)
+                raw = CHRONOGUARD_ALARM_COUNTDOWN;
+              mode = (ChronoGuardAlarmMode) raw;
+            }
+          else
+            {
+              mode = xfce_rc_read_bool_entry (rc, "is_countdown", TRUE)
+                       ? CHRONOGUARD_ALARM_COUNTDOWN
+                       : CHRONOGUARD_ALARM_TIME_OF_DAY;
+            }
+
+          chronoguard_alarm_set_mode (alarm, mode);
+        }
+
+        {
+          gint raw = xfce_rc_read_int_entry (rc, "interval-unit", CHRONOGUARD_UNIT_MINUTES);
+          if (raw < CHRONOGUARD_UNIT_MINUTES || raw > CHRONOGUARD_UNIT_YEARS)
+            raw = CHRONOGUARD_UNIT_MINUTES;
+          chronoguard_alarm_set_interval_unit (alarm, (ChronoGuardAlarmUnit) raw);
+        }
         chronoguard_alarm_set_is_utc (
             alarm, xfce_rc_read_bool_entry (rc, "is_utc", FALSE));
         chronoguard_alarm_set_auto_start (
