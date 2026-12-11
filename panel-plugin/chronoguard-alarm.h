@@ -61,6 +61,13 @@ void              chronoguard_alarm_set_is_utc     (ChronoGuardAlarm *alarm, gbo
 gboolean          chronoguard_alarm_get_auto_start (ChronoGuardAlarm *alarm);
 void              chronoguard_alarm_set_auto_start (ChronoGuardAlarm *alarm, gboolean value);
 
+/* Re-arm automatically after firing: a repeating reminder. When FALSE the
+ * reminder is a one-shot and stays stopped once it has fired. A time-of-day
+ * reminder defaults to TRUE (fires again the next day at the same time), a
+ * countdown defaults to FALSE. */
+gboolean          chronoguard_alarm_get_repeat     (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_repeat     (ChronoGuardAlarm *alarm, gboolean value);
+
 ChronoGuardAlarm *chronoguard_alarm_get_next_alarm (ChronoGuardAlarm *alarm);
 void              chronoguard_alarm_set_next_alarm (ChronoGuardAlarm *alarm,
                                                     ChronoGuardAlarm *next);
@@ -68,6 +75,10 @@ void              chronoguard_alarm_set_next_alarm (ChronoGuardAlarm *alarm,
 gboolean          chronoguard_alarm_get_timer_on   (ChronoGuardAlarm *alarm);
 gboolean          chronoguard_alarm_get_is_paused  (ChronoGuardAlarm *alarm);
 gint              chronoguard_alarm_get_remaining  (ChronoGuardAlarm *alarm);
+
+/* TRUE when the reminder has already fired and is not armed again (a finished
+ * one-shot). Runtime state, cleared whenever the reminder is started. */
+gboolean          chronoguard_alarm_get_fired      (ChronoGuardAlarm *alarm);
 
 /* For UI: a stable index used by the "next alarm" combo box. */
 gint              chronoguard_alarm_get_index      (ChronoGuardAlarm *alarm);

@@ -39,6 +39,15 @@ Major UI redesign and timed reminders:
 - The reminder list now shows "configured value -> remaining" (e.g.
   "14:00 -> 22:21:42") and refreshes once per second while something runs, so
   the countdown is visible in the dialog as well as in the panel.
+- The reminder list starts every row with a Status column (Running / Paused /
+  Stopped / Done, colour-coded, word always present so it works without
+  colour) and has a Type column that spells out the repeat behaviour: Every
+  day, Repeats, or One-shot.
+- Repeating is now an explicit per-reminder flag instead of being implied by
+  the reminder kind. A time-of-day reminder repeats daily by default, a
+  countdown is one-shot unless "Restart automatically after it fires" is
+  checked. The add/edit dialog relabels the checkbox to match the kind, and
+  rc files written by older versions keep their previous behaviour.
 
 1.0.0 (2026-12-11)
 =====
