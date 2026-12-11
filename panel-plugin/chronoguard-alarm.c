@@ -35,6 +35,7 @@ struct _ChronoGuardAlarm
   gchar    *name;
   gchar    *command;
   gchar    *info;
+  gchar    *message;           /* notification text shown when it fires */
   gint      time;              /* countdown seconds, or wall-clock minutes */
   gboolean  is_countdown;
   gboolean  is_utc;
@@ -80,6 +81,7 @@ chronoguard_alarm_new (const gchar *name)
   alarm->name = g_strdup (name != NULL ? name : "");
   alarm->command = g_strdup ("");
   alarm->info = g_strdup ("");
+  alarm->message = g_strdup ("");
   alarm->time = 300;
   alarm->is_countdown = TRUE;
   alarm->is_utc = FALSE;
@@ -107,6 +109,7 @@ chronoguard_alarm_free (ChronoGuardAlarm *alarm)
   g_free (alarm->name);
   g_free (alarm->command);
   g_free (alarm->info);
+  g_free (alarm->message);
   g_free (alarm);
 }
 
@@ -150,6 +153,20 @@ chronoguard_alarm_set_info (ChronoGuardAlarm *alarm, const gchar *info)
   g_return_if_fail (alarm != NULL);
   g_free (alarm->info);
   alarm->info = g_strdup (info != NULL ? info : "");
+}
+
+const gchar *
+chronoguard_alarm_get_message (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->message : "";
+}
+
+void
+chronoguard_alarm_set_message (ChronoGuardAlarm *alarm, const gchar *message)
+{
+  g_return_if_fail (alarm != NULL);
+  g_free (alarm->message);
+  alarm->message = g_strdup (message != NULL ? message : "");
 }
 
 gint
@@ -446,7 +463,11 @@ alarm_fire_notification (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm
   GtkWidget *dialog;
   gchar *message, *title;
 
-  message = g_strdup_printf (_("Time is up for the reminder \"%s\"."), alarm->name);
+  /* Use the user-supplied notification text when one was set. */
+  if (alarm->message != NULL && *alarm->message != '\0')
+    message = g_strdup (alarm->message);
+  else
+    message = g_strdup_printf (_("Time is up for the reminder \"%s\"."), alarm->name);
   title = g_strdup (_("ChronoGuard reminder"));
 
   dialog = gtk_message_dialog_new (NULL, GTK_DIALOG_MODAL,
@@ -721,6 +742,7 @@ chronoguard_alarm_engine_save (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
       xfce_rc_write_entry (rc, "name", alarm->name ? alarm->name : "");
       xfce_rc_write_entry (rc, "command", alarm->command ? alarm->command : "");
       xfce_rc_write_entry (rc, "info", alarm->info ? alarm->info : "");
+      xfce_rc_write_entry (rc, "message", alarm->message ? alarm->message : "");
       xfce_rc_write_int_entry (rc, "time", alarm->time);
       xfce_rc_write_bool_entry (rc, "is_countdown", alarm->is_countdown);
       xfce_rc_write_bool_entry (rc, "is_utc", alarm->is_utc);
@@ -766,6 +788,8 @@ chronoguard_alarm_engine_load (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
             alarm, xfce_rc_read_entry (rc, "command", ""));
         chronoguard_alarm_set_info (
             alarm, xfce_rc_read_entry (rc, "info", ""));
+        chronoguard_alarm_set_message (
+            alarm, xfce_rc_read_entry (rc, "message", ""));
         chronoguard_alarm_set_time (
             alarm, xfce_rc_read_int_entry (rc, "time", 0));
         chronoguard_alarm_set_is_countdown (

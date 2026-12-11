@@ -43,6 +43,10 @@ void              chronoguard_alarm_set_command    (ChronoGuardAlarm *alarm, con
 const gchar      *chronoguard_alarm_get_info       (ChronoGuardAlarm *alarm);
 void              chronoguard_alarm_set_info       (ChronoGuardAlarm *alarm, const gchar *info);
 
+/* Notification text shown when the reminder fires (empty = default text). */
+const gchar      *chronoguard_alarm_get_message    (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_message    (ChronoGuardAlarm *alarm, const gchar *message);
+
 /* time is either a countdown in seconds, or a wall-clock time in minutes
  * (hour*60+minute) depending on is_countdown. */
 gint              chronoguard_alarm_get_time       (ChronoGuardAlarm *alarm);
