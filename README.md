@@ -2,7 +2,7 @@
 
 **护眼定时休息 + 事件定时提醒** —— 一个轻量级的 XFCE 面板插件。
 
-当前版本：**2.0.1**（变更历史见 [`NEWS`](NEWS)）
+当前版本：**2.0.2**（变更历史见 [`NEWS`](NEWS)）
 
 ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作为定时器在指定时刻提醒你处理事件。它占用资源极小，原生集成到 XFCE 面板，不依赖 Electron 等重型运行时。
 
@@ -115,7 +115,17 @@ xfce4-panel -r
 | `chronoguard-skip-disable-seconds` | 跳过休息后的禁用期 |
 | `chronoguard-persist-state` | 持久化运行状态 |
 
-定时提醒保存在独立 rc 分组 `chronoguard-alarm-N`（每个提醒一项：name/command/info/message/time/mode/interval-unit/is_countdown/is_utc/autostart/repeat/next）与 `chronoguard-alarm-options`（全局命令与重复设置）。`mode` 与 `interval-unit` 为 2.0.0 新增，同时保留 `is_countdown` 供旧版读取。
+定时提醒保存在独立 rc 分组 `chronoguard-alarm-N`（每个提醒一项：name/command/info/message/time/mode/interval-unit/is_countdown/is_utc/autostart/repeat/running/stopped/remaining/next）与 `chronoguard-alarm-options`（全局命令与重复设置）。`mode` 与 `interval-unit` 为 2.0.0 新增，同时保留 `is_countdown` 供旧版读取。
+
+`running`、`stopped`、`remaining` 为 2.0.2 新增，三者描述"重启后这个提醒该不该继续跑"：
+
+| 键 | 含义 |
+| --- | --- |
+| `running` | 会话结束时它是否在运行。为 `true` 时重启后直接恢复（countdown 从 `remaining` 处继续），无需勾选"加载时自动启动" |
+| `stopped` | 用户显式按过 Stop。为 `true` 时即使勾了"加载时自动启动"也保持停止；再次按 Start 会清除 |
+| `remaining` | 仅 countdown 模式写盘：停下的那一刻还剩多少秒。时刻型与间隔型自己重算目标，不写这个键以免留下过期数字 |
+
+配置项全部即时写盘：每个选项回调改完值立刻保存，同时插件响应面板的 `save` 信号（注销、保存会话、重启面板时触发），所以中途断电或崩溃不会丢掉刚改的设置。
 
 ## 反馈
 

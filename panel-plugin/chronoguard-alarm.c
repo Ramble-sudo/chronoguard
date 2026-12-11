@@ -59,6 +59,16 @@ struct _ChronoGuardAlarm
   ChronoGuardAlarm *next_alarm;
   gint      next_index;        /* persisted index of next alarm, -1 = none */
 
+  /* Restored from the rc file so a reminder the user left running comes back
+   * running. resume_remaining is the seconds that were left when the session
+   * ended; it is 0 for time-of-day reminders, which recompute their target. */
+  gboolean  resume_on_load;
+  gint      resume_remaining;
+  /* The user pressed Stop on a reminder that is marked "start when the panel
+   * loads". That decision must outlive the session, otherwise the reminder
+   * came back running after every reboot and Stop looked useless. */
+  gboolean  stopped_explicitly;
+
   GTimer   *timer;
   guint     timeout_id;
   guint     repeat_timeout_id;
@@ -98,6 +108,9 @@ chronoguard_alarm_new (const gchar *name)
   alarm->is_utc = FALSE;
   alarm->auto_start = FALSE;
   alarm->repeat = FALSE;
+  alarm->resume_on_load = FALSE;
+  alarm->resume_remaining = 0;
+  alarm->stopped_explicitly = FALSE;
   alarm->next_index = -1;
   alarm->index = -1;
   alarm->engine = NULL;
@@ -268,6 +281,11 @@ chronoguard_alarm_set_auto_start (ChronoGuardAlarm *alarm, gboolean value)
 {
   g_return_if_fail (alarm != NULL);
   alarm->auto_start = value;
+  /* Ticking "start automatically" is the user asking for it to run, so it
+   * cancels an earlier explicit Stop. During load this runs before the
+   * "stopped" entry is read, so the file still has the last word. */
+  if (value)
+    alarm->stopped_explicitly = FALSE;
 }
 
 gboolean
@@ -786,6 +804,8 @@ chronoguard_alarm_engine_start_alarm_full (ChronoGuardAlarmEngine *engine,
   alarm->timer_on = TRUE;
   alarm->is_paused = FALSE;
   alarm->fired = FALSE;
+  /* Starting it again cancels an earlier explicit Stop. */
+  alarm->stopped_explicitly = FALSE;
 
   if (engine->update_timeout_id == 0)
     engine->update_timeout_id = g_timeout_add (ALARM_UPDATE_INTERVAL,
@@ -799,6 +819,11 @@ chronoguard_alarm_engine_stop_alarm (ChronoGuardAlarmEngine *engine, ChronoGuard
 
   alarm->timer_on = FALSE;
   alarm->is_paused = FALSE;
+  /* Remember that this stop was a decision, not a side effect: the engine uses
+   * it to keep a "start when the panel loads" reminder stopped after a reboot.
+   * start_alarm() clears it again, so an internal stop-then-start sequence
+   * (restart_alarm) leaves no trace. */
+  alarm->stopped_explicitly = TRUE;
   if (alarm->timer != NULL)
     {
       g_timer_destroy (alarm->timer);
@@ -846,7 +871,27 @@ chronoguard_alarm_engine_start_auto (ChronoGuardAlarmEngine *engine)
   for (li = engine->alarms; li != NULL; li = li->next)
     {
       ChronoGuardAlarm *alarm = li->data;
-      if (alarm->auto_start)
+
+      /* A reminder that was running when the session ended is resumed even if
+       * "start automatically" is off, because that flag describes loading
+       * behaviour and the user already expressed the intent by starting it.
+       * auto_start still applies to reminders that were never started, but it
+       * must not resurrect one the user explicitly stopped. */
+      if (alarm->resume_on_load)
+        {
+          chronoguard_alarm_engine_start_alarm (engine, alarm);
+
+          /* A countdown continues from where it stopped instead of restarting
+           * from the top. get_remaining() is timeout_period minus the time the
+           * GTimer has run, and that timer was just started, so overwriting the
+           * period right here is equivalent to "re-arm with N seconds left". */
+          if (alarm->mode == CHRONOGUARD_ALARM_COUNTDOWN && alarm->resume_remaining > 0)
+            alarm->timeout_period_in_sec = alarm->resume_remaining;
+
+          continue;
+        }
+
+      if (alarm->auto_start && !alarm->stopped_explicitly)
         chronoguard_alarm_engine_start_alarm (engine, alarm);
     }
 }
@@ -988,17 +1033,11 @@ chronoguard_alarm_engine_save (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
 
   g_return_if_fail (engine != NULL && rc != NULL);
 
-  /* Delete old alarm groups only */
-  {
-    gchar **groups = xfce_rc_get_groups (rc);
-    gint n;
-    for (n = 0; groups[n] != NULL; n++)
-      {
-        if (g_str_has_prefix (groups[n], "chronoguard-alarm-"))
-          xfce_rc_delete_group (rc, groups[n], TRUE);
-      }
-    g_strfreev (groups);
-  }
+  /* The groups are rewritten in place rather than deleted and recreated:
+   * XfceRc appends a recreated group at the end of its internal list, so a
+   * delete-all-then-write pass shuffled the file on every single save and made
+   * it look like the reminders had changed order. Any group beyond the current
+   * count is removed below. */
 
   for (li = engine->alarms; li != NULL; li = li->next, row++)
     {
@@ -1016,9 +1055,50 @@ chronoguard_alarm_engine_save (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
       xfce_rc_write_bool_entry (rc, "is_utc", alarm->is_utc);
       xfce_rc_write_bool_entry (rc, "autostart", alarm->auto_start);
       xfce_rc_write_bool_entry (rc, "repeat", alarm->repeat);
+
+      /* Whether the user had this reminder running. auto_start only records the
+       * "start when the panel loads" preference; without this a reminder the
+       * user started by hand came back Stopped after a reboot. A countdown also
+       * stores how much is left so it resumes there instead of from the top;
+       * clock-time and interval reminders recompute their own target, so a
+       * stored number would only describe one stale moment. */
+      xfce_rc_write_bool_entry (rc, "running", alarm->timer_on);
+      /* "stopped" is only meaningful while running is false: it distinguishes
+       * "never started, so honour autostart" from "the user stopped it". */
+      if (!alarm->timer_on && alarm->stopped_explicitly)
+        xfce_rc_write_bool_entry (rc, "stopped", TRUE);
+      else
+        xfce_rc_delete_entry (rc, "stopped", FALSE);
+      if (alarm->timer_on && alarm->mode == CHRONOGUARD_ALARM_COUNTDOWN)
+        {
+          gint left = chronoguard_alarm_get_remaining (alarm);
+          xfce_rc_write_int_entry (rc, "remaining", left > 0 ? left : 0);
+        }
+      else
+        {
+          xfce_rc_delete_entry (rc, "remaining", FALSE);
+        }
+
       if (alarm->next_alarm != NULL)
         xfce_rc_write_int_entry (rc, "next", alarm->next_alarm->index);
+      else
+        xfce_rc_delete_entry (rc, "next", FALSE);
     }
+
+  /* Drop groups left over from a longer list (a reminder was removed). They are
+   * collected first because deleting while holding the array would leave the
+   * pointers dangling. */
+  {
+    gchar **groups = xfce_rc_get_groups (rc);
+    gint n;
+    for (n = 0; groups[n] != NULL; n++)
+      {
+        gint index;
+        if (sscanf (groups[n], "chronoguard-alarm-%d", &index) == 1 && index >= row)
+          xfce_rc_delete_group (rc, groups[n], TRUE);
+      }
+    g_strfreev (groups);
+  }
 
   xfce_rc_set_group (rc, "chronoguard-alarm-options");
   xfce_rc_write_bool_entry (rc, "nowin-if-command", engine->nowin_if_command);
@@ -1027,6 +1107,10 @@ chronoguard_alarm_engine_save (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
   xfce_rc_write_bool_entry (rc, "repeat-command", engine->repeat_command);
   xfce_rc_write_int_entry (rc, "repetitions", engine->repetitions);
   xfce_rc_write_int_entry (rc, "repeat-interval", engine->repeat_interval);
+
+  /* Leave the handle on the top level. The caller writes the plugin's own keys
+   * after this call, and XfceRc would otherwise put them inside this group. */
+  xfce_rc_set_group (rc, NULL);
 }
 
 void
@@ -1103,6 +1187,19 @@ chronoguard_alarm_engine_load (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
           chronoguard_alarm_set_repeat (
               alarm, xfce_rc_read_bool_entry (rc, "repeat", !is_countdown));
         }
+
+        /* Restore whether this reminder was running when the session ended.
+         * auto_start alone is not enough: it is a preference about loading, and
+         * a reminder the user started by hand is just as much "on". */
+        alarm->resume_on_load = xfce_rc_read_bool_entry (rc, "running", FALSE);
+        alarm->resume_remaining = xfce_rc_read_int_entry (rc, "remaining", 0);
+        /* An explicitly stopped reminder stays stopped even when autostart is
+         * on; "running" wins over that flag so an old file without "stopped"
+         * behaves as before. The Stop is the user's most recent instruction, so
+         * it outranks the autostart preference set earlier; pressing Start
+         * clears the flag again. */
+        alarm->stopped_explicitly = !alarm->resume_on_load &&
+                                    xfce_rc_read_bool_entry (rc, "stopped", FALSE);
 
         alarms = g_list_append (alarms, alarm);
       }

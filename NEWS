@@ -1,3 +1,52 @@
+2.0.2 (2026-12-11)
+=====
+Settings that survive a reboot, and tooltips that describe their own group.
+
+The root cause of "nothing is saved" was an XfceRc detail: opening the file
+leaves its "current group" pointer on the LAST group in it, so writing a
+top-level key without clearing it appends that key to that group. The reminders
+are stored in groups, the save order ended on a reminder group, and every plain
+setting written afterwards landed inside it -- while the top level kept the old
+values, or none at all. Reading went to the same wrong group, so the file showed
+"chronoguard-ui-language=2" and the plugin still loaded 0. All six places that
+open the rc handle now start with xfce_rc_set_group(rc, NULL), and the engine
+leaves the handle on the top level when it returns.
+
+On top of that, every setting used to live in memory only until the
+configuration dialog was closed. Each option handler now writes the rc file as
+soon as it runs, and the plugin also answers the panel's "save" request, which
+the panel emits on logout, on "save session" and on a panel restart. Of 34
+option handlers only one was persisting anything before this, so a power cut, a
+crash or a logout discarded everything the user had just configured -- including
+the interface language, which came back as "follow system".
+
+- The rc file is no longer polluted: a reminder group used to collect the
+  plugin's own keys, which is why an edited value could be visible in the file
+  and still load as the default.
+- Reminder Start/Stop is persisted, not just its autostart preference. A
+  reminder started by hand came back Stopped after a reboot because only
+  "start when the panel loads" was ever stored. A countdown also stores how much
+  time was left and resumes from there; clock-time and interval reminders
+  recompute their own target, so no stale number is written for them.
+- Stopping a reminder marked "start automatically" now sticks. The autostart
+  preference used to resurrect it on every boot, which made Stop look broken.
+  The Stop is recorded as a decision and outranks the earlier preference;
+  pressing Start clears it again.
+- The reminder groups keep their order in the rc file. Saving deleted and
+  recreated every group, and XfceRc appends a recreated group at the end, so the
+  file was reshuffled on every single save and looked like the reminders had
+  moved. Groups are now rewritten in place and only the leftovers of a removed
+  reminder are dropped.
+- Hovering the reminder no longer shows the break countdown. The panel puts the
+  break icon, the break label, the reminder icon and the reminder label in one
+  event box, and the tooltip was set on that box, so it covered all four
+  children. Each group now carries its own tooltip and the box carries none.
+  The two texts also name their group instead of saying a bare "Time left":
+  "Next break: 0:24:59" and "Lunch - 0:08:12 left", with the reminder switching
+  to a clock time ("Lunch - 13:00") when the panel shows the target time rather
+  than a countdown. During a break the break group says "Break: ... left".
+- All new strings are translated for Simplified Chinese.
+
 2.0.1 (2026-12-11)
 =====
 Reminders that fire when they say they will, and a repeat switch that reads the

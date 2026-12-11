@@ -782,17 +782,31 @@ typedef struct
   GtkListStore           *store;
   guint                   refresh_id;   /* 1s tick, keeps running alarms live */
   gchar                  *state_signature; /* last start/stop snapshot */
+  ChronoGuardSaveFunc     save_func;    /* writes the settings to disk, may be NULL */
+  gpointer                save_data;
 } AlarmTabData;
 
 /* local variable block types for the tree view columns */
 
 static void refresh_alarm_store (AlarmTabData *td);
 
+/* Persist after every change made from this tab. Without it a Start/Stop, an
+ * added or a removed reminder only lived in memory: the dialog's response
+ * handler saves on close, but the tab can change the engine long before that
+ * and the value was lost if the session ended without closing the dialog. */
+static void
+tab_save (AlarmTabData *td)
+{
+  if (td->save_func != NULL)
+    td->save_func (td->save_data);
+}
+
 static void
 on_add_clicked (GtkButton *button, AlarmTabData *td)
 {
   chronoguard_alarm_ui_add (td->parent, td->engine);
   refresh_alarm_store (td);
+  tab_save (td);
   (void) button;
 }
 
@@ -810,21 +824,24 @@ on_edit_clicked (GtkButton *button, AlarmTabData *td)
   if (alarm != NULL)
     chronoguard_alarm_ui_edit (td->parent, td->engine, alarm);
   refresh_alarm_store (td);
+  tab_save (td);
   (void) button;
 }
 
 static void
-on_spin_repetitions_changed (GtkSpinButton *spin, ChronoGuardAlarmEngine *engine)
+on_spin_repetitions_changed (GtkSpinButton *spin, AlarmTabData *td)
 {
-  chronoguard_alarm_engine_set_repetitions (engine,
+  chronoguard_alarm_engine_set_repetitions (td->engine,
       gtk_spin_button_get_value_as_int (spin));
+  tab_save (td);
 }
 
 static void
-on_spin_interval_changed (GtkSpinButton *spin, ChronoGuardAlarmEngine *engine)
+on_spin_interval_changed (GtkSpinButton *spin, AlarmTabData *td)
 {
-  chronoguard_alarm_engine_set_repeat_interval (engine,
+  chronoguard_alarm_engine_set_repeat_interval (td->engine,
       gtk_spin_button_get_value_as_int (spin));
+  tab_save (td);
 }
 
 static void
@@ -841,6 +858,7 @@ on_remove_clicked (GtkButton *button, AlarmTabData *td)
   if (alarm != NULL)
     chronoguard_alarm_engine_remove (td->engine, alarm);
   refresh_alarm_store (td);
+  tab_save (td);
   (void) button;
 }
 
@@ -861,6 +879,9 @@ on_start_stop_clicked (GtkButton *button, AlarmTabData *td)
         chronoguard_alarm_engine_stop_alarm (td->engine, alarm);
       else
         chronoguard_alarm_engine_start_alarm (td->engine, alarm);
+      /* The new running state (and, for a countdown, how much is left) must go
+       * to disk now. This is the change that used to disappear on reboot. */
+      tab_save (td);
     }
   refresh_alarm_store (td);
   (void) button;
@@ -992,22 +1013,42 @@ on_tree_destroy (GtkWidget *widget, AlarmTabData *td)
   g_free (td);
 }
 
-/* Global option toggles */
+/* Global option toggles. They take the tab data rather than the engine so the
+ * change is written to disk at once, like every other option in the dialog. */
 static void
-on_nowin_toggled (GtkToggleButton *b, ChronoGuardAlarmEngine *e)
-{ chronoguard_alarm_engine_set_nowin_if_command (e, gtk_toggle_button_get_active (b)); }
+on_nowin_toggled (GtkToggleButton *b, AlarmTabData *td)
+{
+  chronoguard_alarm_engine_set_nowin_if_command (td->engine,
+                                                 gtk_toggle_button_get_active (b));
+  tab_save (td);
+}
 static void
-on_useglobal_toggled (GtkToggleButton *b, ChronoGuardAlarmEngine *e)
-{ chronoguard_alarm_engine_set_use_global_command (e, gtk_toggle_button_get_active (b)); }
+on_useglobal_toggled (GtkToggleButton *b, AlarmTabData *td)
+{
+  chronoguard_alarm_engine_set_use_global_command (td->engine,
+                                                   gtk_toggle_button_get_active (b));
+  tab_save (td);
+}
 static void
-on_repeat_toggled (GtkToggleButton *b, ChronoGuardAlarmEngine *e)
-{ chronoguard_alarm_engine_set_repeat_command (e, gtk_toggle_button_get_active (b)); }
+on_repeat_toggled (GtkToggleButton *b, AlarmTabData *td)
+{
+  chronoguard_alarm_engine_set_repeat_command (td->engine,
+                                               gtk_toggle_button_get_active (b));
+  tab_save (td);
+}
 static void
-on_globalcmd_changed (GtkEntry *entry, ChronoGuardAlarmEngine *e)
-{ chronoguard_alarm_engine_set_global_command (e, gtk_entry_get_text (entry)); }
+on_globalcmd_changed (GtkEntry *entry, AlarmTabData *td)
+{
+  chronoguard_alarm_engine_set_global_command (td->engine,
+                                               gtk_entry_get_text (entry));
+  tab_save (td);
+}
 
 GtkWidget *
-chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *parent)
+chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine,
+                                GtkWindow              *parent,
+                                ChronoGuardSaveFunc     save_func,
+                                gpointer                save_data)
 {
   AlarmTabData *td = g_new0 (AlarmTabData, 1);
   GtkWidget *vbox, *hbox, *sw, *tree, *buttonbox, *button;
@@ -1018,6 +1059,8 @@ chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *paren
 
   td->engine = engine;
   td->parent = parent;
+  td->save_func = save_func;
+  td->save_data = save_data;
 
   vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
   gtk_container_set_border_width (GTK_CONTAINER (vbox), 12);
@@ -1091,13 +1134,13 @@ chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *paren
   cb = gtk_check_button_new_with_label (_("Don't show a dialog if a command is set"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (cb),
       chronoguard_alarm_engine_get_nowin_if_command (engine));
-  g_signal_connect (cb, "toggled", G_CALLBACK (on_nowin_toggled), engine);
+  g_signal_connect (cb, "toggled", G_CALLBACK (on_nowin_toggled), td);
   gtk_box_pack_start (GTK_BOX (vbox), cb, FALSE, FALSE, 0);
 
   cb = gtk_check_button_new_with_label (_("Use a default command"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (cb),
       chronoguard_alarm_engine_get_use_global_command (engine));
-  g_signal_connect (cb, "toggled", G_CALLBACK (on_useglobal_toggled), engine);
+  g_signal_connect (cb, "toggled", G_CALLBACK (on_useglobal_toggled), td);
   gtk_box_pack_start (GTK_BOX (vbox), cb, FALSE, FALSE, 0);
 
   hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
@@ -1107,7 +1150,7 @@ chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *paren
   {
     GtkWidget *entry = gtk_entry_new ();
     gtk_entry_set_text (GTK_ENTRY (entry), chronoguard_alarm_engine_get_global_command (engine));
-    g_signal_connect (entry, "changed", G_CALLBACK (on_globalcmd_changed), engine);
+    g_signal_connect (entry, "changed", G_CALLBACK (on_globalcmd_changed), td);
     gtk_box_pack_start (GTK_BOX (hbox), entry, TRUE, TRUE, 0);
   }
   gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
@@ -1115,7 +1158,7 @@ chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *paren
   cb = gtk_check_button_new_with_label (_("Repeat the alarm command"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (cb),
       chronoguard_alarm_engine_get_repeat_command (engine));
-  g_signal_connect (cb, "toggled", G_CALLBACK (on_repeat_toggled), engine);
+  g_signal_connect (cb, "toggled", G_CALLBACK (on_repeat_toggled), td);
   gtk_box_pack_start (GTK_BOX (vbox), cb, FALSE, FALSE, 0);
 
   hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
@@ -1126,7 +1169,7 @@ chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *paren
     GtkWidget *spin = gtk_spin_button_new_with_range (1, 50, 1);
     gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin),
         chronoguard_alarm_engine_get_repetitions (engine));
-    g_signal_connect (spin, "value-changed", G_CALLBACK (on_spin_repetitions_changed), engine);
+    g_signal_connect (spin, "value-changed", G_CALLBACK (on_spin_repetitions_changed), td);
     gtk_box_pack_start (GTK_BOX (hbox), spin, FALSE, FALSE, 0);
   }
   label = gtk_label_new (_("Interval (sec):"));
@@ -1135,7 +1178,7 @@ chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *paren
     GtkWidget *spin = gtk_spin_button_new_with_range (1, 600, 1);
     gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin),
         chronoguard_alarm_engine_get_repeat_interval (engine));
-    g_signal_connect (spin, "value-changed", G_CALLBACK (on_spin_interval_changed), engine);
+    g_signal_connect (spin, "value-changed", G_CALLBACK (on_spin_interval_changed), td);
     gtk_box_pack_start (GTK_BOX (hbox), spin, FALSE, FALSE, 0);
   }
   gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
