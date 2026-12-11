@@ -1,16 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-  <!-- steam -->
-  <g fill="none" stroke="#E8833A" stroke-width="2.8" stroke-linecap="round">
+  <!-- steam: neutral gray, matching the monochrome reminder icon -->
+  <g fill="none" stroke="#7a7a7a" stroke-width="2.8" stroke-linecap="round">
     <path d="M18 12 c-2.4 -2.4 2.4 -4.4 0 -6.8"/>
     <path d="M27 12 c-2.4 -2.4 2.4 -4.6 0 -7.2"/>
   </g>
   <!-- handle (behind cup) -->
-  <path d="M34 19 c9 0 9 12 0 12" fill="none" stroke="#9C4A20" stroke-width="5" stroke-linecap="round"/>
+  <path d="M34 19 c9 0 9 12 0 12" fill="none" stroke="#5c5c5c" stroke-width="5" stroke-linecap="round"/>
   <!-- saucer -->
-  <ellipse cx="22" cy="42" rx="19" ry="3.4" fill="#7A3B18"/>
+  <ellipse cx="22" cy="42" rx="19" ry="3.4" fill="#6b6b6b"/>
   <!-- cup body -->
-  <path d="M7 17 h29 l-2.6 20 c-0.35 2.8 -2.2 4.3 -4.9 4.3 h-14 c-2.7 0 -4.55 -1.5 -4.9 -4.3 z" fill="#C25E30"/>
+  <path d="M7 17 h29 l-2.6 20 c-0.35 2.8 -2.2 4.3 -4.9 4.3 h-14 c-2.7 0 -4.55 -1.5 -4.9 -4.3 z"
+        fill="#d6d6d6" stroke="#4d4d4d" stroke-width="2.2" stroke-linejoin="round"/>
   <!-- coffee surface -->
-  <ellipse cx="21.5" cy="17" rx="14.5" ry="3.2" fill="#3E2723"/>
+  <ellipse cx="21.5" cy="17" rx="14.5" ry="3.2" fill="#4d4d4d"/>
 </svg>

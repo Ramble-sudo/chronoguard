@@ -88,6 +88,12 @@ struct _TimeOutPlugin
   XfcePanelPlugin   *plugin;
   GtkWidget         *settings_dialog;
 
+  /* Right-click menu items, kept so language changes can relabel them */
+  GtkWidget         *menu_add_reminder;
+  GtkWidget         *menu_take_break;
+  GtkWidget         *menu_reset_timer;
+  GtkWidget         *menu_enabled;
+
   /* Countdown until a break happens */
   TimeOutCountdown  *break_countdown;
 
@@ -233,10 +239,9 @@ static void           time_out_cancel_window_changed              (GtkSpinButton
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_postpone_window_changed            (GtkSpinButton     *spin_button,
                                                                    TimeOutPlugin     *time_out);
-static void           time_out_break_window_language_changed      (GtkComboBox       *combo,
-                                                                   TimeOutPlugin     *time_out);
 static void           time_out_ui_language_changed               (GtkComboBox       *combo,
                                                                    TimeOutPlugin     *time_out);
+static gboolean       time_out_rebuild_configure_for_language    (gpointer           user_data);
 static void           time_out_display_reminder_toggled          (GtkToggleButton   *button,
                                                                    TimeOutPlugin     *time_out);
 static gboolean       time_out_check_idle                         (gpointer           user_data);
@@ -333,6 +338,30 @@ chronoguard_apply_ui_language (gint lang)
       else
         g_unsetenv ("LANGUAGE");
     }
+}
+
+/* Apply the saved language before any translatable widget is created, so
+ * panel labels and the right-click menu also start in the right language. */
+static void
+chronoguard_apply_saved_ui_language (XfcePanelPlugin *plugin)
+{
+  XfceRc *rc;
+  gchar  *filename;
+  gint    lang = DEFAULT_UI_LANGUAGE;
+
+  filename = xfce_panel_plugin_save_location (plugin, FALSE);
+  if (filename != NULL)
+    {
+      rc = xfce_rc_simple_open (filename, TRUE);
+      if (rc != NULL)
+        {
+          lang = xfce_rc_read_int_entry (rc, "chronoguard-ui-language", lang);
+          xfce_rc_close (rc);
+        }
+      g_free (filename);
+    }
+
+  chronoguard_apply_ui_language (lang);
 }
 
 /* Refresh the panel's "next reminder" icon+label from the alarm engine. */
@@ -578,6 +607,9 @@ time_out_construct (XfcePanelPlugin *plugin)
   /* Setup translation domain */
   xfce_textdomain (GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR, "UTF-8");
 
+  /* Apply the saved global language before creating any translatable UI. */
+  chronoguard_apply_saved_ui_language (plugin);
+
   /* Create the plugin */
   time_out = time_out_new (plugin);
 
@@ -592,13 +624,15 @@ time_out_construct (XfcePanelPlugin *plugin)
   gtk_container_add (GTK_CONTAINER (plugin), time_out->ebox);
 
   /* Create menu item for adding a timed reminder */
-  menu_item = gtk_menu_item_new_with_label (_("Add reminder..."));
+  menu_item = time_out->menu_add_reminder =
+      gtk_menu_item_new_with_label (_("Add reminder..."));
   xfce_panel_plugin_menu_insert_item (plugin, GTK_MENU_ITEM (menu_item));
   gtk_widget_show (GTK_WIDGET (menu_item));
   g_signal_connect (G_OBJECT (menu_item), "activate", G_CALLBACK (time_out_add_reminder), time_out);
 
   /* Create menu item for taking an instant break */
-  menu_item = gtk_menu_item_new_with_label (_("Take a break"));
+  menu_item = time_out->menu_take_break =
+      gtk_menu_item_new_with_label (_("Take a break"));
   xfce_panel_plugin_menu_insert_item (plugin, GTK_MENU_ITEM (menu_item));
   gtk_widget_show (GTK_WIDGET (menu_item));
 
@@ -606,7 +640,8 @@ time_out_construct (XfcePanelPlugin *plugin)
   g_signal_connect (G_OBJECT (menu_item), "activate", G_CALLBACK (time_out_take_break), time_out);
 
   /* Create menu item for resetting the timer */
-  menu_item = gtk_menu_item_new_with_label (_("Reset timer"));
+  menu_item = time_out->menu_reset_timer =
+      gtk_menu_item_new_with_label (_("Reset timer"));
   xfce_panel_plugin_menu_insert_item (plugin, GTK_MENU_ITEM (menu_item));
   gtk_widget_show (GTK_WIDGET (menu_item));
 
@@ -614,7 +649,8 @@ time_out_construct (XfcePanelPlugin *plugin)
   g_signal_connect (G_OBJECT (menu_item), "activate", G_CALLBACK (time_out_reset_timer), time_out);
 
   /* Create menu item for enabling/disabling the countdown */
-  menu_item = gtk_check_menu_item_new_with_label (_("Enabled"));
+  menu_item = time_out->menu_enabled =
+      gtk_check_menu_item_new_with_label (_("Enabled"));
   xfce_panel_plugin_menu_insert_item (plugin, GTK_MENU_ITEM (menu_item));
   gtk_widget_show (GTK_WIDGET (menu_item));
 
@@ -907,6 +943,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_notebook_set_tab_pos (GTK_NOTEBOOK (notebook), GTK_POS_TOP);
   gtk_container_set_border_width (GTK_CONTAINER (notebook), 6);
   gtk_box_pack_start (GTK_BOX (gtk_dialog_get_content_area (GTK_DIALOG (dialog))), notebook, TRUE, TRUE, 0);
+  g_object_set_data (G_OBJECT (dialog), "settings-notebook", notebook);
   gtk_widget_show (notebook);
 
   /* ============================================================
@@ -983,20 +1020,6 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->ui_language);
   g_signal_connect (combo, "changed", G_CALLBACK (time_out_ui_language_changed), time_out);
   gtk_grid_attach (GTK_GRID (grid), combo, 1, 0, 1, 1);
-  gtk_widget_set_hexpand (combo, TRUE);
-  gtk_widget_show (combo);
-
-  label = gtk_label_new (_("Break window language:"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
-  gtk_widget_show (label);
-  combo = gtk_combo_box_text_new ();
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Follow system language"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("English"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Simplified Chinese"));
-  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->break_window_language);
-  g_signal_connect (combo, "changed", G_CALLBACK (time_out_break_window_language_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), combo, 1, 1, 1, 1);
   gtk_widget_set_hexpand (combo, TRUE);
   gtk_widget_show (combo);
 
@@ -1333,6 +1356,7 @@ time_out_end_configure (GtkDialog     *dialog,
     }
 
   /* Destroy the properties dialog */
+  time_out->settings_dialog = NULL;
   gtk_widget_destroy (GTK_WIDGET (dialog));
 }
 
@@ -1583,25 +1607,43 @@ time_out_postpone_window_changed (GtkSpinButton *spin_button,
 
 
 
-static void
-time_out_break_window_language_changed (GtkComboBox   *combo,
-                                        TimeOutPlugin *time_out)
+/* Rebuild the open preferences dialog in the newly selected language. The
+ * dialog is closed through its normal response handler so all settings are
+ * saved first; the idle callback then reopens it on the same tab. */
+static gboolean
+time_out_rebuild_configure_for_language (gpointer user_data)
 {
-  g_return_if_fail (GTK_IS_COMBO_BOX (combo));
-  g_return_if_fail (time_out != NULL);
+  TimeOutPlugin *time_out = user_data;
+  GtkWidget     *dialog;
+  GtkWidget     *notebook;
+  gint           page = 0;
 
-  time_out->break_window_language = gtk_combo_box_get_active (combo);
-  if (time_out->break_window_language < 0)
-    time_out->break_window_language = TIME_OUT_LANG_AUTO;
+  g_return_val_if_fail (time_out != NULL, FALSE);
 
-  /* Apply immediately so the next break (and any visible one) uses it */
-  time_out_lock_screen_set_language (time_out->lock_screen,
-                                     (TimeOutLang) time_out->break_window_language);
+  dialog = time_out->settings_dialog;
+  if (dialog != NULL)
+    {
+      notebook = g_object_get_data (G_OBJECT (dialog), "settings-notebook");
+      if (notebook != NULL)
+        page = gtk_notebook_get_current_page (GTK_NOTEBOOK (notebook));
+      gtk_dialog_response (GTK_DIALOG (dialog), GTK_RESPONSE_OK);
+    }
+
+  time_out_configure (time_out->plugin, time_out);
+
+  dialog = time_out->settings_dialog;
+  if (dialog != NULL && page > 0)
+    {
+      notebook = g_object_get_data (G_OBJECT (dialog), "settings-notebook");
+      if (notebook != NULL)
+        gtk_notebook_set_current_page (GTK_NOTEBOOK (notebook), page);
+    }
+
+  return FALSE;
 }
 
-/* Global interface language: apply the locale immediately. Existing labels
- * in the open dialog keep their text until it is reopened; newly created UI
- * (and the next dialog) uses the new language. */
+/* One language selector controls the whole plugin: panel, menus, dialogs,
+ * notifications and the break window. */
 static void
 time_out_ui_language_changed (GtkComboBox   *combo,
                               TimeOutPlugin *time_out)
@@ -1612,7 +1654,34 @@ time_out_ui_language_changed (GtkComboBox   *combo,
   time_out->ui_language = gtk_combo_box_get_active (combo);
   if (time_out->ui_language < 0)
     time_out->ui_language = 0;
+
   chronoguard_apply_ui_language (time_out->ui_language);
+
+  /* Keep the break window in sync with the global setting. */
+  time_out->break_window_language = time_out->ui_language;
+  time_out_lock_screen_set_language (time_out->lock_screen,
+                                     (TimeOutLang) time_out->ui_language);
+
+  /* Relabel the right-click menu immediately. */
+  if (time_out->menu_add_reminder != NULL)
+    gtk_menu_item_set_label (GTK_MENU_ITEM (time_out->menu_add_reminder),
+                             _("Add reminder..."));
+  if (time_out->menu_take_break != NULL)
+    gtk_menu_item_set_label (GTK_MENU_ITEM (time_out->menu_take_break),
+                             _("Take a break"));
+  if (time_out->menu_reset_timer != NULL)
+    gtk_menu_item_set_label (GTK_MENU_ITEM (time_out->menu_reset_timer),
+                             _("Reset timer"));
+  if (time_out->menu_enabled != NULL)
+    gtk_menu_item_set_label (GTK_MENU_ITEM (time_out->menu_enabled),
+                             _("Enabled"));
+
+  if (!time_out_countdown_get_running (time_out->break_countdown) &&
+      time_out->time_label != NULL)
+    gtk_label_set_text (GTK_LABEL (time_out->time_label), _("Inactive"));
+
+  /* Defer rebuilding so the combo's "changed" handler can return first. */
+  g_idle_add (time_out_rebuild_configure_for_language, time_out);
 }
 
 /* Show/hide the next-reminder countdown in the panel. */
@@ -1745,7 +1814,6 @@ time_out_load_settings (TimeOutPlugin *time_out)
   gboolean allow_cancel = DEFAULT_ALLOW_CANCEL;
   gint     cancel_window_seconds = DEFAULT_CANCEL_WINDOW_SECONDS;
   gint     postpone_window_seconds = DEFAULT_POSTPONE_WINDOW_SECONDS;
-  gint     break_window_language = DEFAULT_BREAK_WINDOW_LANGUAGE;
 
   /* Global UI language + reminder display */
   gint      ui_language = DEFAULT_UI_LANGUAGE;
@@ -1792,8 +1860,9 @@ time_out_load_settings (TimeOutPlugin *time_out)
           allow_cancel = xfce_rc_read_bool_entry (rc, "chronoguard-allow-cancel", allow_cancel);
           cancel_window_seconds = xfce_rc_read_int_entry (rc, "chronoguard-cancel-window-seconds", cancel_window_seconds);
           postpone_window_seconds = xfce_rc_read_int_entry (rc, "chronoguard-postpone-window-seconds", postpone_window_seconds);
-          break_window_language = xfce_rc_read_int_entry (rc, "chronoguard-break-window-language", break_window_language);
           ui_language = xfce_rc_read_int_entry (rc, "chronoguard-ui-language", ui_language);
+          if (!xfce_rc_has_entry (rc, "chronoguard-ui-language"))
+            ui_language = xfce_rc_read_int_entry (rc, "chronoguard-break-window-language", ui_language);
           display_reminder = xfce_rc_read_bool_entry (rc, "chronoguard-display-reminder", display_reminder);
 
           /* Load timed reminders from their own rc groups */
@@ -1837,13 +1906,13 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->allow_cancel = allow_cancel;
   time_out->cancel_window_seconds = cancel_window_seconds;
   time_out->postpone_window_seconds = postpone_window_seconds;
-  time_out->break_window_language = break_window_language;
   time_out->ui_language = ui_language;
   time_out->display_reminder = display_reminder;
 
-  /* Push the language to the break window (applies to the next break) */
+  /* The single Display-tab selector controls the break window too. */
+  time_out->break_window_language = ui_language;
   time_out_lock_screen_set_language (time_out->lock_screen,
-                                     (TimeOutLang) time_out->break_window_language);
+                                     (TimeOutLang) ui_language);
 
   /* Apply the global UI language and panel reminder visibility */
   chronoguard_apply_ui_language (time_out->ui_language);
@@ -1904,7 +1973,8 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_bool_entry (rc, "chronoguard-allow-cancel", time_out->allow_cancel);
           xfce_rc_write_int_entry (rc, "chronoguard-cancel-window-seconds", time_out->cancel_window_seconds);
           xfce_rc_write_int_entry (rc, "chronoguard-postpone-window-seconds", time_out->postpone_window_seconds);
-          xfce_rc_write_int_entry (rc, "chronoguard-break-window-language", time_out->break_window_language);
+          /* Keep the legacy key in sync for older configurations. */
+          xfce_rc_write_int_entry (rc, "chronoguard-break-window-language", time_out->ui_language);
           xfce_rc_write_int_entry (rc, "chronoguard-ui-language", time_out->ui_language);
           xfce_rc_write_bool_entry (rc, "chronoguard-display-reminder", time_out->display_reminder);
 
