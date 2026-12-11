@@ -1,0 +1,10 @@
+[Xfce Panel]
+Type=X-XFCE-PanelPlugin
+Encoding=UTF-8
+Name=ChronoGuard
+Comment=Protect your eyes with timed breaks and event reminders
+Icon=chronoguard
+X-XFCE-Internal=FALSE
+X-XFCE-Module=chronoguard
+X-XFCE-Unique=true
+X-XFCE-API=2.0
