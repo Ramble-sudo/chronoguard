@@ -4,7 +4,7 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: chronoguard 1.1.0\n"
+"Project-Id-Version: chronoguard 2.0.0\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-11 16:09+0800\n"
 "PO-Revision-Date: 2026-12-11 13:20+0800\n"

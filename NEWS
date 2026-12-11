@@ -1,62 +1,97 @@
-1.1.0 (2026-12-11)
+2.0.0 (2026-12-11)
 =====
-Major UI redesign and timed reminders:
+Usable reminders: reliable timing, visible state, and repeating intervals.
 
-- Properties dialog is now a 4-tab notebook: Display, Eye protection,
-  Timed reminders and Miscellaneous (break action / image / fade-in).
-- Added a full timed-reminder (alarm) engine derived from xfce4-timer-plugin:
-  multiple named reminders, countdown or time-of-day (24h/UTC), command to
-  run, auto-start on panel load, chained next alarm, and repeating commands
-  with configurable count/interval. Reminders persist in the plugin rc file.
-- Panel now shows a gray coffee cup (break) + reminder icon + countdown of
-  the nearest active reminder, toggleable from the Display tab.
-- Added "Add reminder..." to the panel right-click menu.
-- Language: the Display tab now has two independent selectors. "Interface
-  language" controls the dialog, right-click menu, panel labels and
-  notifications; "Break window language" controls the full-screen break
-  overlay only. Both offer follow system / English / Simplified Chinese,
-  update LANGUAGE + setlocale, and rebuild the open dialog on the same tab.
-- Panel time display: the break group and the reminder group each have their
-  own "show as a countdown" switch. Unchecked shows the wall-clock time of
-  the event (HH:MM) instead of the remaining time; with no active reminder
-  the clock mode shows "--:--" rather than a bogus zero countdown.
-- Auto resume: new "If still idle when the break ends, start the screensaver"
-  option with a configurable idle threshold. When a break ends and the user
-  is still away, the screensaver takes over instead of unlocking the desktop.
-- Timed reminders: each reminder can carry its own notification text; an
-  empty value falls back to the default sentence.
-- The coffee-cup break icon is now a monochrome outline with a transparent
-  interior and a thinner handle attached outside the cup body.
-- Rebuilt the zh_CN catalog from the current POT so every user-visible string
-  has a Simplified Chinese translation.
-- Fixed Start/Stop doing nothing and reminders never counting down. Four
-  separate bugs were involved: the notification window ran a nested main loop
-  that froze the whole engine while it was open, the reminder list lost its
-  selected row on every rebuild so a second click found no target, the panel
-  refresh tick removed itself whenever no alarm was running and never came
-  back, and a time-of-day reminder whose target equalled the current minute
-  re-fired once per second forever.
-- The reminder list now shows "configured value -> remaining" (e.g.
-  "14:00 -> 22:21:42") and refreshes once per second while something runs, so
-  the countdown is visible in the dialog as well as in the panel.
-- The reminder list starts every row with a Status column (Running / Paused /
-  Stopped / Done, colour-coded, word always present so it works without
-  colour) and has a Type column that spells out the repeat behaviour: Every
-  day, Repeats, or One-shot.
-- Repeating is now an explicit per-reminder flag instead of being implied by
-  the reminder kind. A time-of-day reminder repeats daily by default, a
-  countdown is one-shot unless "Restart automatically after it fires" is
-  checked. The add/edit dialog relabels the checkbox to match the kind, and
-  rc files written by older versions keep their previous behaviour.
+Reminder timing fixes (the engine looked dead before this release):
+
+- Start/Stop appeared to do nothing and reminders never counted down. Four
+  separate defects were involved: the notification window ran a nested main
+  loop that froze the whole engine while it was open, the reminder list lost
+  its selected row on every rebuild so a second click found no target, the
+  panel refresh tick removed itself whenever no alarm was running and never
+  came back, and a time-of-day reminder whose target equalled the current
+  minute re-fired once per second forever.
+- Chained "then start next reminder" links, and time-of-day reminders that
+  re-arm for the next day, now keep the shared tick alive instead of starting
+  in a state that never counts down.
+
+Reminder list:
+
+- The list now shows a live value: "14:00 -> 22:21:42" for a time-of-day
+  reminder, "every 30 minutes -> 10:22" for an interval one, and just the
+  remaining time for a countdown. It refreshes once per second while
+  something runs.
+- New Status column at the start of every row: Running / Paused / Stopped /
+  Done. The word is always present and the colour only reinforces it, so the
+  state survives a monochrome theme and stays readable for colour-blind
+  users. "Done" marks a finished one-shot, which would otherwise look like a
+  reminder that was never started.
+- New Type column that spells out the repeat behaviour: Every day, Recurring,
+  Repeats, One-shot / Once.
+- Each reminder can carry its own notification text; an empty value falls back
+  to the default sentence.
+- Remaining times of a day or more are shown as "5d 15:40" instead of
+  "135:40", which is unreadable at a glance.
+
+Repeating reminders:
+
+- Repeating is now an explicit per-reminder setting instead of being implied
+  by the reminder kind, so a countdown can be made to restart itself. The
+  add/edit dialog relabels the checkbox to match the kind ("Repeat every day
+  at this time" vs "Restart automatically after it fires"), and rc files
+  written by older versions keep their previous behaviour.
 - New third trigger mode: "Repeat on a fixed interval", i.e. every N minutes,
   hours, days, weeks, months or years. Minutes/hours/days/weeks align to a
   fixed grid so "every 30 minutes" fires at :00 and :30 instead of drifting
   with the tick latency; months and years walk the real calendar, so "every
   1 month" goes from 31 January to 28/29 February rather than sliding into
-  March. Interval reminders are repeating by nature, so the repeat checkbox
-  hides itself for them.
-- Remaining times of a day or more are shown as "5d 15:40" instead of
-  "135:40", which is unreadable at a glance.
+  March. Interval reminders repeat by nature, so the repeat checkbox hides
+  itself for them.
+
+Display and language:
+
+- Two independent language selectors: "Interface language" controls the
+  dialog, right-click menu, panel labels and notifications; "Break window
+  language" controls the full-screen break overlay only. Both offer follow
+  system / English / Simplified Chinese.
+- Panel time display: the break group and the reminder group each have their
+  own "show as a countdown" switch. Unchecked shows the wall-clock time of
+  the event (HH:MM) instead of the remaining time; with no active reminder
+  the clock mode shows "--:--" rather than a bogus zero countdown.
+- The break icon is now a monochrome coffee-cup outline with a transparent
+  interior, matching the flat style of the reminder icon.
+
+Break and screensaver:
+
+- New "If still idle when the break ends, start the screensaver" option with a
+  configurable idle threshold. When a break ends and the user is still away,
+  the screensaver takes over instead of unlocking the desktop.
+
+Layout and translations:
+
+- The preferences dialog is resizable and every tab scrolls; break-action
+  settings moved to the Miscellaneous tab, so the window is no longer stretched
+  by its tallest page.
+- The zh_CN catalog was rebuilt from the current POT (148 strings) so every
+  user-visible string has a Simplified Chinese translation.
+
+1.1.0 (2026-12-11)
+=====
+Major UI redesign and timed reminders:
+
+- Properties dialog is now a 4-tab notebook: Display, Eye protection,
+  Timed reminders and Screen saver (placeholder for future planning).
+- Added a full timed-reminder (alarm) engine derived from xfce4-timer-plugin:
+  multiple named reminders, countdown or time-of-day (24h/UTC), command to
+  run, auto-start on panel load, chained next alarm, and repeating commands
+  with configurable count/interval. Reminders persist in the plugin rc file.
+- Panel now shows an eye icon + countdown of the nearest active reminder,
+  toggleable from the Display tab.
+- Added a global interface language switch (follow system / English /
+  Simplified Chinese) that switches the dialog, tooltips and notifications
+  via LANGUAGE + setlocale. Break-window language remains independent.
+- Added "Add reminder..." to the panel right-click menu.
+- Completed zh_CN translations for all new strings.
 
 1.0.0 (2026-12-11)
 =====
