@@ -1,0 +1,244 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR Xfce
+# This file is distributed under the same license as the xfce-panel-plugins.xfce4-time-out-plugin package.
+# 
+# Translators:
+# كريم أولاد الشلحة <herr.linux88@gmail.com>, 2012
+# محمد الحرقان <malham1@gmail.com>, 2012
+msgid ""
+msgstr ""
+"Project-Id-Version: Xfce Panel Plugins\n"
+"Report-Msgid-Bugs-To: https://gitlab.xfce.org/\n"
+"POT-Creation-Date: 2025-07-18 11:08+0200\n"
+"PO-Revision-Date: 2013-07-03 19:23+0000\n"
+"Last-Translator: محمد الحرقان <malham1@gmail.com>, 2012\n"
+"Language-Team: Arabic (http://app.transifex.com/xfce/xfce-panel-plugins/language/ar/)\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: ar\n"
+"Plural-Forms: nplurals=6; plural=n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 && n%100<=99 ? 4 : 5;\n"
+
+#. Create label for displaying the remaining time until the next break
+#: panel-plugin/chronoguard.c:220
+msgid "Inactive"
+msgstr ""
+
+#. Create menu item for taking an instant break
+#: panel-plugin/chronoguard.c:274
+msgid "Take a break"
+msgstr "ا_سترِح"
+
+#. Create menu item for resetting the timer
+#: panel-plugin/chronoguard.c:282
+msgid "Reset timer"
+msgstr "إعادة تعيين الوقت"
+
+#. Create menu item for enabling/disabling the countdown
+#: panel-plugin/chronoguard.c:290
+msgid "Enabled"
+msgstr "مُمكّن"
+
+#. Update tooltips
+#: panel-plugin/chronoguard.c:354
+msgid "Paused"
+msgstr "موقف مؤقتا"
+
+#: panel-plugin/chronoguard.c:432
+msgid ""
+"Xfce Panel plugin for taking a break from computer work every now and then."
+msgstr "ملحق شريط إكسفسي لاخذ إستراحة من العمل على الحاسوب من حين لأخر."
+
+#: panel-plugin/chronoguard.c:437
+msgid "translator-credits"
+msgstr "Karim Oulad Chalha محمد الحرقان"
+
+#. Create properties dialog
+#: panel-plugin/chronoguard.c:473 panel-plugin/chronoguard-lock-screen.c:329
+#: panel-plugin/chronoguard.desktop.in:5
+msgid "ChronoGuard"
+msgstr "ChronoGuard"
+
+
+#: panel-plugin/chronoguard.c:475
+msgid "_Close"
+msgstr "_إغلاق"
+
+#. Create time settings section
+#: panel-plugin/chronoguard.c:490
+msgid "Time settings"
+msgstr "إعدادات الوقت"
+
+#. Create the labels for the minutes and seconds spins
+#: panel-plugin/chronoguard.c:503
+msgid "Minutes"
+msgstr "دقائق"
+
+#: panel-plugin/chronoguard.c:508
+msgid "Seconds"
+msgstr "ثوانٍ"
+
+#. Create break countdown time label
+#: panel-plugin/chronoguard.c:514
+msgid "Time between breaks:"
+msgstr "مدة بين الإستراحات:"
+
+#. Create lock countdown time label
+#: panel-plugin/chronoguard.c:540
+msgid "Break length:"
+msgstr "مدة الإستراحة:"
+
+#. Create postpone countdown time label
+#: panel-plugin/chronoguard.c:561
+msgid "Postpone length:"
+msgstr "مدة التأجيل:"
+
+#. Create behaviour section
+#: panel-plugin/chronoguard.c:582
+msgid "Behaviour"
+msgstr "السلوك"
+
+#. Create postpone check button
+#: panel-plugin/chronoguard.c:593
+msgid "Allow postpone"
+msgstr "سماح بالتأجيل"
+
+#. Create resume check button
+#: panel-plugin/chronoguard.c:600
+msgid "Resume automatically"
+msgstr "إستئناف تلقائي"
+
+#. Create appearance section
+#: panel-plugin/chronoguard.c:607
+msgid "Appearance"
+msgstr "مظهر"
+
+#. Create note label
+#: panel-plugin/chronoguard.c:618
+msgid "Note: Icon and time cannot be hidden simultaneously."
+msgstr ""
+
+#. Create display icon check button
+#: panel-plugin/chronoguard.c:623
+msgid "Display icon"
+msgstr "عرض أيقونة"
+
+#. Create display time check button
+#: panel-plugin/chronoguard.c:630
+msgid "Display remaining time in the panel"
+msgstr "عرض الوقت المتبقي في الشريط"
+
+#. Create display hours check button
+#: panel-plugin/chronoguard.c:637
+msgid "Display hours"
+msgstr "عرض الساعات"
+
+#. Create display seconds check button
+#: panel-plugin/chronoguard.c:644
+msgid "Display seconds"
+msgstr "عرض الثواني"
+
+#: panel-plugin/chronoguard.c:1069
+msgid "Failed to lock screen"
+msgstr ""
+
+#. Create postpone button
+#: panel-plugin/chronoguard-lock-screen.c:259
+msgid "_Postpone"
+msgstr "_تأجيل"
+
+#. Create lock button
+#: panel-plugin/chronoguard-lock-screen.c:265
+msgid "_Lock"
+msgstr ""
+
+#. Create resume button
+#: panel-plugin/chronoguard-lock-screen.c:271
+msgid "_Resume"
+msgstr "_إستئناف"
+
+#: panel-plugin/chronoguard-lock-screen.c:328
+msgid "Failed to grab input for Time Out lock screen"
+msgstr ""
+
+#: panel-plugin/chronoguard-countdown.c:386
+msgid "The break is over."
+msgstr "إنتهت الإستراحة."
+
+#. Hours:minutes:seconds
+#: panel-plugin/chronoguard-countdown.c:408
+#, c-format
+msgid "%02d:%02d:%02d"
+msgstr "%02d:%02d:%02d"
+
+#. Hours:minutes
+#. Minutes:seconds
+#: panel-plugin/chronoguard-countdown.c:413 panel-plugin/chronoguard-countdown.c:421
+#, c-format
+msgid "%02d:%02d"
+msgstr "%02d:%02d"
+
+#: panel-plugin/chronoguard-countdown.c:433
+#, c-format
+msgid "%d hour"
+msgid_plural "%d hours"
+msgstr[0] "%d ساعة"
+msgstr[1] "%d ساعات"
+msgstr[2] "%d ساعات"
+msgstr[3] "%d ساعات"
+msgstr[4] "%d ساعات"
+msgstr[5] "%d ساعات"
+
+#: panel-plugin/chronoguard-countdown.c:434 panel-plugin/chronoguard-countdown.c:490
+#: panel-plugin/chronoguard-countdown.c:503 panel-plugin/chronoguard-countdown.c:537
+#, c-format
+msgid "%d minute"
+msgid_plural "%d minutes"
+msgstr[0] "%d دقيقة"
+msgstr[1] "%d دقائق"
+msgstr[2] "%d دقائق"
+msgstr[3] "%d دقائق"
+msgstr[4] "%d دقائق"
+msgstr[5] "%d دقائق"
+
+#: panel-plugin/chronoguard-countdown.c:435
+#, c-format
+msgid "%d second"
+msgid_plural "%d seconds"
+msgstr[0] "%d ثانية"
+msgstr[1] "%d ثوان"
+msgstr[2] "%d ثوان"
+msgstr[3] "%d ثوان"
+msgstr[4] "%d ثوان"
+msgstr[5] "%d ثوان"
+
+#. Translators: this is %s seconds/minutes/hours
+#: panel-plugin/chronoguard-countdown.c:446 panel-plugin/chronoguard-countdown.c:451
+#: panel-plugin/chronoguard-countdown.c:462 panel-plugin/chronoguard-countdown.c:485
+#: panel-plugin/chronoguard-countdown.c:491 panel-plugin/chronoguard-countdown.c:518
+#: panel-plugin/chronoguard-countdown.c:523 panel-plugin/chronoguard-countdown.c:532
+#: panel-plugin/chronoguard-countdown.c:538
+#, c-format
+msgid "Time left: %s"
+msgstr "الوقت المتبقي: %s"
+
+#. Translators: this is %s minutes, %s seconds
+#. Translators: this is %s hours %s seconds
+#. Translators: this is %s hours, %s minutes
+#. Translators: this is %s minutes %s seconds
+#: panel-plugin/chronoguard-countdown.c:454 panel-plugin/chronoguard-countdown.c:466
+#: panel-plugin/chronoguard-countdown.c:473 panel-plugin/chronoguard-countdown.c:498
+#: panel-plugin/chronoguard-countdown.c:505 panel-plugin/chronoguard-countdown.c:526
+#, c-format
+msgid "Time left: %s %s"
+msgstr "الوقت المتبقي: %s %s"
+
+#. Translators: this is %s hours, %s minutes, %s seconds
+#: panel-plugin/chronoguard-countdown.c:476
+#, c-format
+msgid "Time left: %s %s %s"
+msgstr "الوقت المتبقي: %s %s %s"
+
+#: panel-plugin/chronoguard.desktop.in:6
+msgid "Automatically controlled time outs and breaks"
+msgstr "التحكم التلقائي في مهلة و مدة الإستراحة"
