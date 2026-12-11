@@ -1207,50 +1207,6 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 7, 1, 1);
   gtk_widget_show (spin);
 
-  label = gtk_label_new (_("During break:"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 8, 1, 1);
-  gtk_widget_show (label);
-  combo = gtk_combo_box_text_new ();
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Lock screen window"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Start screensaver"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Show an image"));
-  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->break_action);
-  g_signal_connect (combo, "changed", G_CALLBACK (time_out_break_action_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), combo, 1, 8, 1, 1);
-  gtk_widget_set_hexpand (combo, TRUE);
-  gtk_widget_show (combo);
-
-  label = gtk_label_new (_("Image file:"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 9, 1, 1);
-  gtk_widget_show (label);
-  filebutton = gtk_file_chooser_button_new (_("Select break image"), GTK_FILE_CHOOSER_ACTION_OPEN);
-  if (time_out->break_image_path != NULL)
-    gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_image_path);
-  g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_image_file_set), time_out);
-  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 9, 1, 1);
-  gtk_widget_set_hexpand (filebutton, TRUE);
-  gtk_widget_show (filebutton);
-  g_object_set_data (G_OBJECT (plugin), "break-image-filebutton", filebutton);
-  gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
-
-  checkbutton = gtk_check_button_new_with_label (_("Fade in when breaks start"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->fade_in);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_fade_in_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 10, 2, 1);
-  gtk_widget_show (checkbutton);
-
-  label = gtk_label_new (_("Fade in duration (milliseconds):"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 11, 1, 1);
-  gtk_widget_show (label);
-  spin = gtk_spin_button_new_with_range (100, 10000, 100);
-  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->fade_in_duration_ms);
-  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_fade_duration_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), spin, 1, 11, 1, 1);
-  gtk_widget_show (spin);
-
   /* ============================================================
    * Tab 3: Timed reminders (alarm engine UI)
    * ============================================================ */
@@ -1259,20 +1215,67 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_widget_show (page);
 
   /* ============================================================
-   * Tab 4: Screen saver (placeholder for future planning)
+   * Tab 4: Miscellaneous (break action, image, fade-in)
    * ============================================================ */
   page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
-  gtk_container_set_border_width (GTK_CONTAINER (page), 12);
-  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Screen saver")));
+  gtk_container_set_border_width (GTK_CONTAINER (page), 6);
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Miscellaneous")));
   gtk_widget_show (page);
 
-  label = gtk_label_new (_("Screen saver settings will be available in a future release.\n\n"
-                           "Currently the break action (lock window / screensaver / image)\n"
-                           "and fade-in options are configured under \"Eye protection\"."));
+  framebox = xfce_gtk_frame_box_new (_("Break action"), &bin);
+  gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
+  gtk_widget_show (framebox);
+
+  grid = gtk_grid_new ();
+  gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
+  gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+  gtk_container_add (GTK_CONTAINER (bin), grid);
+  gtk_widget_show (grid);
+
+  label = gtk_label_new (_("During break:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
-  gtk_box_pack_start (GTK_BOX (page), label, FALSE, FALSE, 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 0, 1, 1);
   gtk_widget_show (label);
+  combo = gtk_combo_box_text_new ();
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Lock screen window"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Start screensaver"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Show an image"));
+  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->break_action);
+  g_signal_connect (combo, "changed", G_CALLBACK (time_out_break_action_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), combo, 1, 0, 1, 1);
+  gtk_widget_set_hexpand (combo, TRUE);
+  gtk_widget_show (combo);
+
+  label = gtk_label_new (_("Image file:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
+  gtk_widget_show (label);
+  filebutton = gtk_file_chooser_button_new (_("Select break image"), GTK_FILE_CHOOSER_ACTION_OPEN);
+  if (time_out->break_image_path != NULL)
+    gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_image_path);
+  g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_image_file_set), time_out);
+  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 1, 1, 1);
+  gtk_widget_set_hexpand (filebutton, TRUE);
+  gtk_widget_show (filebutton);
+  g_object_set_data (G_OBJECT (plugin), "break-image-filebutton", filebutton);
+  gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
+
+  checkbutton = gtk_check_button_new_with_label (_("Fade in when breaks start"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->fade_in);
+  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_fade_in_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 2, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  label = gtk_label_new (_("Fade in duration (milliseconds):"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 3, 1, 1);
+  gtk_widget_show (label);
+  spin = gtk_spin_button_new_with_range (100, 10000, 100);
+  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->fade_in_duration_ms);
+  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_fade_duration_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 3, 1, 1);
+  gtk_widget_show (spin);
 
   /* Show the entire dialog */
   gtk_widget_show (dialog);
