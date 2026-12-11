@@ -499,33 +499,22 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
   }
 }
 
-/* One-second tick that keeps the reminder countdown up to date. It stays
- * alive while at least one alarm is running. */
+/* One-second tick that keeps the reminder countdown up to date. It runs for the
+ * whole lifetime of the plugin: an alarm can be started from the panel menu, the
+ * configuration dialog or a chained "then start" link, so a tick that removed
+ * itself whenever no alarm happened to be running would never come back and the
+ * panel would silently stop counting. Refreshing is cheap - the label text is
+ * only reassigned when it actually changes. */
 static gboolean
 time_out_reminder_update_tick (gpointer user_data)
 {
   TimeOutPlugin *time_out = user_data;
-  gboolean any_active = FALSE;
-  GList *li;
 
-  for (li = chronoguard_alarm_engine_get_alarms (time_out->alarm_engine);
-       li != NULL; li = li->next)
-    {
-      if (chronoguard_alarm_get_timer_on ((ChronoGuardAlarm *) li->data))
-        {
-          any_active = TRUE;
-          break;
-        }
-    }
+  if (G_UNLIKELY (time_out->reminder_label == NULL))
+    return G_SOURCE_CONTINUE;
 
   time_out_refresh_reminder_display (time_out);
-
-  if (!any_active)
-    {
-      time_out->reminder_update_id = 0;
-      return FALSE;
-    }
-  return TRUE;
+  return G_SOURCE_CONTINUE;
 }
 
 static TimeOutPlugin*
@@ -813,7 +802,8 @@ time_out_construct (XfcePanelPlugin *plugin)
   g_timeout_add_seconds (1, time_out_check_idle, time_out);
 
   /* Start all reminders flagged "auto start" and install the panel reminder
-   * refresh tick (self-removes when no alarm is active). */
+   * refresh tick. The tick stays installed for the lifetime of the plugin, so
+   * an alarm started later from the dialog or the menu is picked up at once. */
   chronoguard_alarm_engine_start_auto (time_out->alarm_engine);
   if (time_out->reminder_update_id == 0)
     {

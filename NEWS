@@ -29,6 +29,16 @@ Major UI redesign and timed reminders:
   interior and a thinner handle attached outside the cup body.
 - Rebuilt the zh_CN catalog from the current POT so every user-visible string
   has a Simplified Chinese translation.
+- Fixed Start/Stop doing nothing and reminders never counting down. Four
+  separate bugs were involved: the notification window ran a nested main loop
+  that froze the whole engine while it was open, the reminder list lost its
+  selected row on every rebuild so a second click found no target, the panel
+  refresh tick removed itself whenever no alarm was running and never came
+  back, and a time-of-day reminder whose target equalled the current minute
+  re-fired once per second forever.
+- The reminder list now shows "configured value -> remaining" (e.g.
+  "14:00 -> 22:21:42") and refreshes once per second while something runs, so
+  the countdown is visible in the dialog as well as in the panel.
 
 1.0.0 (2026-12-11)
 =====

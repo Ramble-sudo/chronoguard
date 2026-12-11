@@ -36,21 +36,54 @@ typedef struct
   gint                    next_index;
 } AlarmDialogData;
 
-/* Format the alarm time for the list view. */
+/* Compact h:mm:ss / mm:ss form used for the live remaining time. */
+static gchar *
+format_remaining_time (gint seconds)
+{
+  if (seconds < 0)
+    seconds = 0;
+
+  if (seconds >= 3600)
+    return g_strdup_printf ("%d:%02d:%02d", seconds / 3600,
+                            (seconds % 3600) / 60, seconds % 60);
+  return g_strdup_printf ("%d:%02d", seconds / 60, seconds % 60);
+}
+
+/* Format the alarm time for the list view. A running alarm additionally shows
+ * its live remaining time, so the countdown is visible in the dialog and not
+ * only in the panel. The configured value is kept next to it: a time-of-day
+ * reminder counting down 22 hours to 14:00 would otherwise look as if the
+ * configured 14:00 had been lost. */
 static gchar *
 format_alarm_time (ChronoGuardAlarm *alarm)
 {
+  gint         remaining = chronoguard_alarm_get_remaining (alarm);
+  gchar       *configured;
+  gchar       *left;
+  gchar       *result;
+
   if (chronoguard_alarm_get_is_countdown (alarm))
     {
       gint t = chronoguard_alarm_get_time (alarm);
-      return g_strdup_printf (_("%dh %02dm %02ds"), t / 3600, (t % 3600) / 60, t % 60);
+      configured = g_strdup_printf (_("%dh %02dm %02ds"), t / 3600, (t % 3600) / 60, t % 60);
     }
   else
     {
       gint t = chronoguard_alarm_get_time (alarm);
-      return g_strdup_printf (_("%02d:%02d%s"), t / 60, t % 60,
-                              chronoguard_alarm_get_is_utc (alarm) ? " UTC" : "");
+      configured = g_strdup_printf (_("%02d:%02d%s"), t / 60, t % 60,
+                                    chronoguard_alarm_get_is_utc (alarm) ? " UTC" : "");
     }
+
+  if (remaining < 0)
+    return configured;
+
+  /* The arrow reads as "configured at -> fires in". */
+  left = format_remaining_time (remaining);
+  result = g_strdup_printf ("%s \342\206\222 %s", configured, left);
+
+  g_free (configured);
+  g_free (left);
+  return result;
 }
 
 /* Populate the "next alarm" combo. Index 0 = none, then alarms by index+1. */
@@ -381,6 +414,8 @@ typedef struct
   GtkWindow              *parent;
   GtkWidget              *tree;
   GtkListStore           *store;
+  guint                   refresh_id;   /* 1s tick, keeps running alarms live */
+  gchar                  *state_signature; /* last start/stop snapshot */
 } AlarmTabData;
 
 /* local variable block types for the tree view columns */
@@ -473,11 +508,23 @@ on_selection_changed (GtkTreeSelection *sel, AlarmTabData *td)
   (void) sel; (void) td;
 }
 
+/* Rebuild the list. The selected alarm is remembered (as a pointer, not as a
+ * row number) and re-selected afterwards: gtk_list_store_clear() drops the
+ * selection, which used to make a second Start/Stop click do nothing because
+ * the handler could no longer find the selected alarm. */
 static void
 refresh_alarm_store (AlarmTabData *td)
 {
   GList *li;
   GtkTreeIter iter;
+  ChronoGuardAlarm *selected = NULL;
+  GtkTreeSelection *sel;
+  GtkTreeModel *model;
+
+  /* Remember the current selection before the store is emptied. */
+  sel = gtk_tree_view_get_selection (GTK_TREE_VIEW (td->tree));
+  if (gtk_tree_selection_get_selected (sel, &model, &iter))
+    gtk_tree_model_get (model, &iter, COL_ALARM, &selected, -1);
 
   gtk_list_store_clear (td->store);
   for (li = chronoguard_alarm_engine_get_alarms (td->engine); li != NULL; li = li->next)
@@ -494,9 +541,83 @@ refresh_alarm_store (AlarmTabData *td)
           COL_COMMAND, chronoguard_alarm_get_command (alarm),
           COL_ALARM, alarm,
           -1);
+
+      /* Restore the selection on the same alarm. */
+      if (alarm == selected)
+        gtk_tree_selection_select_iter (sel, &iter);
+
       g_free (namestr);
       g_free (timestr);
     }
+}
+
+/* Keep the list in sync while the dialog is open: a running alarm shows its
+ * live countdown and the [running]/[stopped] tag changes when it expires. */
+static gboolean
+on_refresh_tick (gpointer user_data)
+{
+  AlarmTabData *td = user_data;
+  GString      *sig;
+  GList        *li;
+  gchar        *fresh;
+  gboolean      changed;
+
+  if (td->store == NULL)
+    return G_SOURCE_REMOVE;
+
+  /* While an alarm is running its countdown changes every second, so the list
+   * must be rebuilt every second. Nothing else on screen can change on its own,
+   * so in the idle case a small signature tells us whether the list is stale:
+   * rebuilding it anyway would reset the selection and the scroll position once
+   * per second for no reason. */
+  if (chronoguard_alarm_engine_get_next_active (td->engine) != NULL)
+    {
+      refresh_alarm_store (td);
+      return G_SOURCE_CONTINUE;
+    }
+
+  sig = g_string_new (NULL);
+  for (li = chronoguard_alarm_engine_get_alarms (td->engine); li != NULL; li = li->next)
+    {
+      ChronoGuardAlarm *alarm = li->data;
+      g_string_append_printf (sig, "%p:%d:%d:%s;", (void *) alarm,
+                              chronoguard_alarm_get_timer_on (alarm),
+                              chronoguard_alarm_get_is_paused (alarm),
+                              chronoguard_alarm_get_name (alarm));
+    }
+
+  fresh = g_string_free (sig, FALSE);
+  changed = g_strcmp0 (fresh, td->state_signature) != 0;
+
+  if (changed)
+    {
+      g_free (td->state_signature);
+      td->state_signature = fresh;
+      refresh_alarm_store (td);
+    }
+  else
+    {
+      g_free (fresh);
+    }
+
+  return G_SOURCE_CONTINUE;
+}
+
+/* The tick owns a reference to the tab data, so drop it together with the
+ * tree view instead of leaking it or firing into freed memory. */
+static void
+on_tree_destroy (GtkWidget *widget, AlarmTabData *td)
+{
+  (void) widget;
+
+  if (td->refresh_id != 0)
+    {
+      g_source_remove (td->refresh_id);
+      td->refresh_id = 0;
+    }
+  td->store = NULL;
+  g_free (td->state_signature);
+  g_free (td);
 }
 
 /* Global option toggles */
@@ -633,6 +754,11 @@ chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *paren
   gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
 
   refresh_alarm_store (td);
+
+  /* The tab data is freed by on_tree_destroy(), and the 1s tick keeps the
+   * countdown column live while the dialog stays open. */
+  g_signal_connect (tree, "destroy", G_CALLBACK (on_tree_destroy), td);
+  td->refresh_id = g_timeout_add (1000, on_refresh_tick, td);
 
   /* The other configuration tabs show each widget individually; this tab is
    * built in one go, so make sure the whole page (and all its children) is
