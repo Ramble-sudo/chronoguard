@@ -226,7 +226,7 @@ msgstr "剩余时间：%s %s"
 msgid "Time left: %s %s %s"
 msgstr "剩余时间：%s %s %s"
 
-#: panel-plugin/chronoguard.desktop.in:6
+#: panel-plugin/chronoguard.desktop.in:5
 msgid "Protect your eyes with timed breaks and event reminders"
 msgstr "定时休息保护眼睛，并按设定时间提醒事件"
 
