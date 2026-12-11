@@ -457,11 +457,44 @@ chronoguard_alarm_engine_set_repeat_interval (ChronoGuardAlarmEngine *engine, gi
 
 static gboolean alarm_update_function (gpointer data);
 
+/* Data carried by a pending notification dialog. The alarm is referenced by its
+ * index rather than by pointer, because the user may remove it from the list
+ * while the notification is still on screen. */
+typedef struct
+{
+  ChronoGuardAlarmEngine *engine;
+  gint                    alarm_index;
+} AlarmNotifyData;
+
+static void
+alarm_notify_response (GtkDialog *dialog, gint response_id, AlarmNotifyData *nd)
+{
+  if (response_id == GTK_RESPONSE_ACCEPT)
+    {
+      ChronoGuardAlarm *alarm = g_list_nth_data (nd->engine->alarms, nd->alarm_index);
+      if (alarm != NULL)
+        chronoguard_alarm_engine_restart_alarm (nd->engine, alarm);
+    }
+  gtk_widget_destroy (GTK_WIDGET (dialog));
+}
+
+static void
+alarm_notify_destroy (GtkWidget *dialog, AlarmNotifyData *nd)
+{
+  (void) dialog;
+  g_free (nd);
+}
+
+/* Show the "time is up" window without blocking the timer engine. The dialog
+ * used to run with gtk_dialog_run(), which enters a nested main loop: nothing
+ * after it executed until the user clicked a button, so a chained "then start"
+ * alarm was never started while the notification was still open. */
 static void
 alarm_fire_notification (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
 {
-  GtkWidget *dialog;
-  gchar *message, *title;
+  GtkWidget       *dialog;
+  AlarmNotifyData *nd;
+  gchar           *message, *title;
 
   /* Use the user-supplied notification text when one was set. */
   if (alarm->message != NULL && *alarm->message != '\0')
@@ -470,7 +503,7 @@ alarm_fire_notification (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm
     message = g_strdup_printf (_("Time is up for the reminder \"%s\"."), alarm->name);
   title = g_strdup (_("ChronoGuard reminder"));
 
-  dialog = gtk_message_dialog_new (NULL, GTK_DIALOG_MODAL,
+  dialog = gtk_message_dialog_new (NULL, GTK_DIALOG_DESTROY_WITH_PARENT,
                                    GTK_MESSAGE_INFO, GTK_BUTTONS_NONE,
                                    "%s", message);
   gtk_window_set_keep_above (GTK_WINDOW (dialog), TRUE);
@@ -479,10 +512,15 @@ alarm_fire_notification (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm
   gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Close"), GTK_RESPONSE_CLOSE);
   gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Restart timer"), GTK_RESPONSE_ACCEPT);
 
-  if (gtk_dialog_run (GTK_DIALOG (dialog)) == GTK_RESPONSE_ACCEPT)
-    chronoguard_alarm_engine_restart_alarm (engine, alarm);
+  nd = g_new0 (AlarmNotifyData, 1);
+  nd->engine = engine;
+  nd->alarm_index = alarm->index;
 
-  gtk_widget_destroy (dialog);
+  g_signal_connect (dialog, "response", G_CALLBACK (alarm_notify_response), nd);
+  g_signal_connect (dialog, "destroy", G_CALLBACK (alarm_notify_destroy), nd);
+
+  gtk_widget_show (dialog);
+
   g_free (message);
   g_free (title);
 }
@@ -533,10 +571,16 @@ chronoguard_alarm_engine_start_alarm (ChronoGuardAlarmEngine *engine, ChronoGuar
       cur_s = g_date_time_get_second (now);
       g_date_time_unref (now);
       timeout_period = alarm->time * 60 - ((cur_h * 60 + cur_m) * 60 + cur_s);
-      if (timeout_period < 0)
+
+      /* "Now or in the past" means the next occurrence, one day later. The
+       * comparison must be <= 0, not < 0: with == 0 the 1-second fallback
+       * below would fire the alarm, restart it, compute 0 again and fire once
+       * per second forever. */
+      if (timeout_period <= 0)
         timeout_period += 24 * 60 * 60;
     }
 
+  /* A countdown configured as 0 would otherwise never fire. */
   if (timeout_period <= 0)
     timeout_period = 1;
 
@@ -695,7 +739,23 @@ alarm_update_function (gpointer data)
 
               /* Chain to the next alarm if configured */
               if (alarm->next_alarm != NULL)
-                chronoguard_alarm_engine_start_alarm (engine, alarm->next_alarm);
+                {
+                  chronoguard_alarm_engine_start_alarm (engine, alarm->next_alarm);
+                  /* The newly started alarm needs the shared tick to keep
+                   * running; start_alarm() cannot install it here because
+                   * engine->update_timeout_id is still our own (nonzero) id.
+                   * Without this the chain starts but never counts down. */
+                  call_again = TRUE;
+                }
+              else if (!alarm->is_countdown)
+                {
+                  /* A time-of-day reminder is a daily event: restart it right
+                   * away so it points at tomorrow's occurrence instead of
+                   * staying stopped in the past. A chained alarm takes
+                   * precedence, which is why this is an "else if". */
+                  chronoguard_alarm_engine_start_alarm (engine, alarm);
+                  call_again = TRUE;
+                }
             }
         }
 
