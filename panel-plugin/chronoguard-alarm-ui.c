@@ -615,5 +615,10 @@ chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *paren
   gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
 
   refresh_alarm_store (td);
+
+  /* The other configuration tabs show each widget individually; this tab is
+   * built in one go, so make sure the whole page (and all its children) is
+   * realized and visible when the notebook page is appended. */
+  gtk_widget_show_all (vbox);
   return vbox;
 }

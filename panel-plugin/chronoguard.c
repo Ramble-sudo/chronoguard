@@ -353,7 +353,9 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
   alarm = chronoguard_alarm_engine_get_next_active (time_out->alarm_engine);
   if (alarm == NULL || (remaining = chronoguard_alarm_get_remaining (alarm)) < 0)
     {
-      gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "");
+      /* Show a short placeholder so the reminder group is visibly present
+       * even before any reminder has been added. */
+      gtk_label_set_text (GTK_LABEL (time_out->reminder_label), _("Rmdr --"));
       return;
     }
 
@@ -497,7 +499,9 @@ time_out_new (XfcePanelPlugin *plugin)
   gtk_widget_show (time_out->time_label);
 
   /* Create the next-reminder icon (same eye icon) + countdown label */
-  time_out->reminder_icon = gtk_image_new_from_icon_name ("chronoguard", GTK_ICON_SIZE_DIALOG);
+  /* Use a distinct clock/alarm icon so the reminder group is visually
+   * separable from the break-time (eye) icon next to it. */
+  time_out->reminder_icon = gtk_image_new_from_icon_name ("appointment-new", GTK_ICON_SIZE_DIALOG);
   gtk_image_set_pixel_size (GTK_IMAGE (time_out->reminder_icon),
                             xfce_panel_plugin_get_icon_size (time_out->plugin));
   gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->reminder_icon, TRUE, TRUE, 0);
@@ -1233,6 +1237,7 @@ time_out_configure (XfcePanelPlugin *plugin,
    * ============================================================ */
   page = chronoguard_alarm_ui_build_tab (time_out->alarm_engine, GTK_WINDOW (dialog));
   gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, gtk_label_new (_("Timed reminders")));
+  gtk_widget_show (page);
 
   /* ============================================================
    * Tab 4: Screen saver (placeholder for future planning)
