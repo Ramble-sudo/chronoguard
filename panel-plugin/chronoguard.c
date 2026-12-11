@@ -353,9 +353,9 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
   alarm = chronoguard_alarm_engine_get_next_active (time_out->alarm_engine);
   if (alarm == NULL || (remaining = chronoguard_alarm_get_remaining (alarm)) < 0)
     {
-      /* Show a short placeholder so the reminder group is visibly present
-       * even before any reminder has been added. */
-      gtk_label_set_text (GTK_LABEL (time_out->reminder_label), _("Rmdr --"));
+      /* No reminder configured/running yet: keep the group visible with a
+       * neutral zero countdown instead of an empty label. */
+      gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "0:00:00");
       return;
     }
 
@@ -485,8 +485,8 @@ time_out_new (XfcePanelPlugin *plugin)
   gtk_container_add (GTK_CONTAINER (time_out->ebox), time_out->hvbox);
   gtk_widget_show (time_out->hvbox);
 
-  /* Create time out icon */
-  time_out->panel_icon = gtk_image_new_from_icon_name ("chronoguard", GTK_ICON_SIZE_DIALOG);
+  /* Create break-time icon: a coffee cup conveys "time for a break". */
+  time_out->panel_icon = gtk_image_new_from_icon_name ("chronoguard-break", GTK_ICON_SIZE_DIALOG);
   gtk_image_set_pixel_size (GTK_IMAGE (time_out->panel_icon), xfce_panel_plugin_get_icon_size (time_out->plugin));
   gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->panel_icon, TRUE, TRUE, 0);
   gtk_widget_show (time_out->panel_icon);
