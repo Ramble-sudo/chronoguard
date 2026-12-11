@@ -32,6 +32,8 @@
 #include "chronoguard-countdown.h"
 #include "chronoguard-lock-screen.h"
 #include "chronoguard-idle.h"
+#include "chronoguard-alarm.h"
+#include "chronoguard-alarm-ui.h"
 
 
 
@@ -62,6 +64,10 @@
 #define DEFAULT_CANCEL_WINDOW_SECONDS      10   /* cancel window at break start */
 #define DEFAULT_POSTPONE_WINDOW_SECONDS    10   /* postpone button window at break start */
 #define DEFAULT_BREAK_WINDOW_LANGUAGE      0    /* 0 = auto, 1 = English, 2 = 简体中文 */
+
+/* Global UI language: 0 = follow system, 1 = English, 2 = 简体中文 */
+#define DEFAULT_UI_LANGUAGE                0
+#define DEFAULT_DISPLAY_REMINDER           TRUE
 
 /* Number of random break messages (defined in chronoguard-lock-screen.c) */
 #define BREAK_MESSAGE_COUNT 6
@@ -117,6 +123,14 @@ struct _TimeOutPlugin
   gint               postpone_window_seconds; /* postpone button window at break start (0 = keep) */
   gint               break_window_language;   /* 0 = auto, 1 = English, 2 = 简体中文 */
 
+  /* Global UI language + reminder display */
+  gint               ui_language;             /* 0 = follow system, 1 = English, 2 = 简体中文 */
+  guint              display_reminder : 1;    /* show next reminder countdown in the panel */
+
+  /* Timed reminders (alarm engine) */
+  ChronoGuardAlarmEngine *alarm_engine;
+  guint                   reminder_update_id; /* 1s tick for the panel reminder display */
+
   /* Runtime state */
   guint              idle_paused : 1;         /* countdown paused due to user being away */
   guint              prebreak_notified : 1;   /* pre-break notice already shown this round */
@@ -138,11 +152,20 @@ struct _TimeOutPlugin
   GtkWidget         *hvbox;
   GtkWidget         *time_label;
   GtkWidget         *panel_icon;
+
+  /* Next-reminder display in the panel */
+  GtkWidget         *reminder_icon;
+  GtkWidget         *reminder_label;
 };
 
 
 
 /* Function prototypes */
+void                  chronoguard_apply_ui_language              (gint               lang);
+static gboolean       time_out_reminder_update_tick               (gpointer           user_data);
+static void           time_out_refresh_reminder_display           (TimeOutPlugin     *time_out);
+static void           time_out_add_reminder                       (GtkMenuItem       *item,
+                                                                   TimeOutPlugin     *time_out);
 static void           time_out_construct                          (XfcePanelPlugin   *plugin);
 static TimeOutPlugin *time_out_new                                (XfcePanelPlugin   *plugin);
 static void           time_out_free                               (XfcePanelPlugin   *plugin,
@@ -211,6 +234,10 @@ static void           time_out_postpone_window_changed            (GtkSpinButton
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_break_window_language_changed      (GtkComboBox       *combo,
                                                                    TimeOutPlugin     *time_out);
+static void           time_out_ui_language_changed               (GtkComboBox       *combo,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_display_reminder_toggled          (GtkToggleButton   *button,
+                                                                   TimeOutPlugin     *time_out);
 static gboolean       time_out_check_idle                         (gpointer           user_data);
 static void           time_out_show_prebreak_notice               (TimeOutPlugin     *time_out);
 static void           time_out_dismiss_prebreak                   (TimeOutPlugin     *time_out);
@@ -262,6 +289,113 @@ XFCE_PANEL_PLUGIN_REGISTER (time_out_construct);
 
 
 
+/* Apply the global UI language by switching the process locale used by
+ * gettext. 0 = follow system (restore LANG), 1 = English, 2 = 简体中文.
+ * Newly created UI text (dialog, tooltips, notifications) then uses the
+ * selected language. */
+void
+chronoguard_apply_ui_language (gint lang)
+{
+  const gchar *env_lang;
+  static gchar *saved_language = NULL;
+  static gboolean saved = FALSE;
+
+  /* Remember the original LANGUAGE once, so "follow system" can restore it. */
+  if (!saved)
+    {
+      const gchar *orig = g_getenv ("LANGUAGE");
+      saved_language = orig != NULL ? g_strdup (orig) : NULL;
+      saved = TRUE;
+    }
+
+  /* gettext gives the LANGUAGE environment variable priority over setlocale,
+   * so it must be updated too (many desktops set LANGUAGE explicitly). */
+  if (lang == 1)
+    {
+      setlocale (LC_ALL, "C");
+      g_setenv ("LANGUAGE", "en_US:en", TRUE);
+    }
+  else if (lang == 2)
+    {
+      setlocale (LC_ALL, "zh_CN.UTF-8");
+      g_setenv ("LANGUAGE", "zh_CN:zh", TRUE);
+    }
+  else
+    {
+      /* Follow system: restore the original LANGUAGE and locale */
+      env_lang = g_getenv ("LC_ALL");
+      if (env_lang == NULL || *env_lang == '\0')
+        env_lang = g_getenv ("LANG");
+      setlocale (LC_ALL, env_lang != NULL ? env_lang : "");
+      if (saved_language != NULL)
+        g_setenv ("LANGUAGE", saved_language, TRUE);
+      else
+        g_unsetenv ("LANGUAGE");
+    }
+}
+
+/* Refresh the panel's "next reminder" icon+label from the alarm engine. */
+static void
+time_out_refresh_reminder_display (TimeOutPlugin *time_out)
+{
+  ChronoGuardAlarm *alarm;
+  gint remaining;
+
+  if (time_out->reminder_label == NULL)
+    return;
+
+  if (!time_out->display_reminder)
+    {
+      gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "");
+      return;
+    }
+
+  alarm = chronoguard_alarm_engine_get_next_active (time_out->alarm_engine);
+  if (alarm == NULL || (remaining = chronoguard_alarm_get_remaining (alarm)) < 0)
+    {
+      gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "");
+      return;
+    }
+
+  {
+    GString *s = time_out_countdown_seconds_to_string (remaining,
+                                                        time_out->display_seconds,
+                                                        time_out->display_hours,
+                                                        TRUE);
+    gtk_label_set_text (GTK_LABEL (time_out->reminder_label), s->str);
+    g_string_free (s, TRUE);
+  }
+}
+
+/* One-second tick that keeps the reminder countdown up to date. It stays
+ * alive while at least one alarm is running. */
+static gboolean
+time_out_reminder_update_tick (gpointer user_data)
+{
+  TimeOutPlugin *time_out = user_data;
+  gboolean any_active = FALSE;
+  GList *li;
+
+  for (li = chronoguard_alarm_engine_get_alarms (time_out->alarm_engine);
+       li != NULL; li = li->next)
+    {
+      if (chronoguard_alarm_get_timer_on ((ChronoGuardAlarm *) li->data))
+        {
+          any_active = TRUE;
+          break;
+        }
+    }
+
+  time_out_refresh_reminder_display (time_out);
+
+  if (!any_active)
+    {
+      time_out->reminder_update_id = 0;
+      return FALSE;
+    }
+  return TRUE;
+}
+
 static TimeOutPlugin*
 time_out_new (XfcePanelPlugin *plugin)
 {
@@ -290,6 +424,12 @@ time_out_new (XfcePanelPlugin *plugin)
   time_out->cancel_window_seconds = DEFAULT_CANCEL_WINDOW_SECONDS;
   time_out->postpone_window_seconds = DEFAULT_POSTPONE_WINDOW_SECONDS;
   time_out->break_window_language = DEFAULT_BREAK_WINDOW_LANGUAGE;
+  time_out->ui_language = DEFAULT_UI_LANGUAGE;
+  time_out->display_reminder = DEFAULT_DISPLAY_REMINDER;
+  time_out->alarm_engine = chronoguard_alarm_engine_new ();
+  time_out->reminder_update_id = 0;
+  time_out->reminder_icon = NULL;
+  time_out->reminder_label = NULL;
   time_out->idle_paused = FALSE;
   time_out->prebreak_notified = FALSE;
   time_out->prebreak_timeout_id = 0;
@@ -356,6 +496,21 @@ time_out_new (XfcePanelPlugin *plugin)
   gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->time_label, TRUE, TRUE, 0);
   gtk_widget_show (time_out->time_label);
 
+  /* Create the next-reminder icon (same eye icon) + countdown label */
+  time_out->reminder_icon = gtk_image_new_from_icon_name ("chronoguard", GTK_ICON_SIZE_DIALOG);
+  gtk_image_set_pixel_size (GTK_IMAGE (time_out->reminder_icon),
+                            xfce_panel_plugin_get_icon_size (time_out->plugin));
+  gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->reminder_icon, TRUE, TRUE, 0);
+  gtk_widget_set_no_show_all (time_out->reminder_icon, TRUE);
+
+  time_out->reminder_label = gtk_label_new ("");
+  gtk_label_set_xalign (GTK_LABEL (time_out->reminder_label), 0.5);
+  gtk_label_set_yalign (GTK_LABEL (time_out->reminder_label), 0.5);
+  gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->reminder_label, TRUE, TRUE, 0);
+  gtk_widget_set_no_show_all (time_out->reminder_label, TRUE);
+  gtk_widget_set_visible (time_out->reminder_icon, time_out->display_reminder);
+  gtk_widget_set_visible (time_out->reminder_label, time_out->display_reminder);
+
   return time_out;
 }
 
@@ -380,6 +535,12 @@ time_out_free (XfcePanelPlugin *plugin,
     g_source_remove (time_out->cancel_window_timeout_id);
   if (time_out->postpone_window_timeout_id != 0)
     g_source_remove (time_out->postpone_window_timeout_id);
+  if (time_out->reminder_update_id != 0)
+    g_source_remove (time_out->reminder_update_id);
+
+  /* Free the alarm engine */
+  if (time_out->alarm_engine != NULL)
+    chronoguard_alarm_engine_free (time_out->alarm_engine);
 
   /* Stop the countdowns */
   g_object_unref (time_out->break_countdown);
@@ -424,6 +585,12 @@ time_out_construct (XfcePanelPlugin *plugin)
 
   /* Add the event box to the panel */
   gtk_container_add (GTK_CONTAINER (plugin), time_out->ebox);
+
+  /* Create menu item for adding a timed reminder */
+  menu_item = gtk_menu_item_new_with_label (_("Add reminder..."));
+  xfce_panel_plugin_menu_insert_item (plugin, GTK_MENU_ITEM (menu_item));
+  gtk_widget_show (GTK_WIDGET (menu_item));
+  g_signal_connect (G_OBJECT (menu_item), "activate", G_CALLBACK (time_out_add_reminder), time_out);
 
   /* Create menu item for taking an instant break */
   menu_item = gtk_menu_item_new_with_label (_("Take a break"));
@@ -499,9 +666,37 @@ time_out_construct (XfcePanelPlugin *plugin)
    * Always install the source so that toggling the option at runtime works;
    * the callback itself is a cheap no-op when the feature is off. */
   g_timeout_add_seconds (1, time_out_check_idle, time_out);
+
+  /* Start all reminders flagged "auto start" and install the panel reminder
+   * refresh tick (self-removes when no alarm is active). */
+  chronoguard_alarm_engine_start_auto (time_out->alarm_engine);
+  if (time_out->reminder_update_id == 0)
+    {
+      time_out->reminder_update_id = g_timeout_add (1000,
+                                                    time_out_reminder_update_tick,
+                                                    time_out);
+    }
+  time_out_refresh_reminder_display (time_out);
 }
 
 
+
+static void
+time_out_add_reminder (GtkMenuItem   *menu_item,
+                       TimeOutPlugin *time_out)
+{
+  g_return_if_fail (time_out != NULL);
+
+  chronoguard_alarm_ui_add (NULL, time_out->alarm_engine);
+  time_out_save_settings (time_out);
+
+  if (time_out->reminder_update_id == 0)
+    time_out->reminder_update_id = g_timeout_add (1000,
+                                                  time_out_reminder_update_tick,
+                                                  time_out);
+  time_out_refresh_reminder_display (time_out);
+  (void) menu_item;
+}
 
 static void 
 time_out_take_break (GtkMenuItem   *menu_item,
@@ -645,19 +840,18 @@ time_out_configure (XfcePanelPlugin *plugin,
                     TimeOutPlugin   *time_out)
 {
   GtkWidget *dialog;
+  GtkWidget *notebook;
+  GtkWidget *page;
   GtkWidget *framebox;
-  GtkWidget *timebin;
-  GtkWidget *behaviourbin;
-  GtkWidget *smartbin;
-  GtkWidget *appearancebin;
+  GtkWidget *bin;
   GtkWidget *grid;
-  GtkWidget *smartgrid;
   GtkWidget *vbox;
   GtkWidget *label;
   GtkWidget *spin;
   GtkWidget *combo;
   GtkWidget *checkbutton;
   GtkWidget *filebutton;
+  GtkWidget *sep;
 
   g_return_if_fail (plugin != NULL);
   g_return_if_fail (time_out != NULL);
@@ -679,80 +873,176 @@ time_out_configure (XfcePanelPlugin *plugin,
     NULL);
   g_object_add_weak_pointer (G_OBJECT (time_out->settings_dialog), (gpointer *) &time_out->settings_dialog);
 
-  /* Set dialog property */
   g_object_set_data (G_OBJECT (plugin), "dialog", dialog);
-
-  /* Be notified when the properties dialog is closed */
   g_signal_connect (dialog, "response", G_CALLBACK (time_out_end_configure), time_out);
 
-  /* Basic dialog window setup */
   gtk_window_set_icon_name (GTK_WINDOW (dialog), "chronoguard");
   gtk_window_set_position (GTK_WINDOW (dialog), GTK_WIN_POS_CENTER);
+  gtk_window_set_default_size (GTK_WINDOW (dialog), 520, 560);
 
-  /* Create time settings section */
-  framebox = xfce_gtk_frame_box_new (_("Time settings"), &timebin);
+  notebook = gtk_notebook_new ();
+  gtk_notebook_set_tab_pos (GTK_NOTEBOOK (notebook), GTK_POS_TOP);
+  gtk_container_set_border_width (GTK_CONTAINER (notebook), 6);
+  gtk_box_pack_start (GTK_BOX (gtk_dialog_get_content_area (GTK_DIALOG (dialog))), notebook, TRUE, TRUE, 0);
+  gtk_widget_show (notebook);
+
+  /* ============================================================
+   * Tab 1: Display (Appearance) + global language + reminder switch
+   * ============================================================ */
+  page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_container_set_border_width (GTK_CONTAINER (page), 6);
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, gtk_label_new (_("Display")));
+  gtk_widget_show (page);
+
+  /* Appearance frame */
+  framebox = xfce_gtk_frame_box_new (_("Appearance"), &bin);
   gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
-  gtk_box_pack_start (GTK_BOX (gtk_dialog_get_content_area (GTK_DIALOG (dialog))), framebox, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
   gtk_widget_show (framebox);
 
-  /* Create time settings grid */
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_container_add (GTK_CONTAINER (bin), vbox);
+  gtk_widget_show (vbox);
+
+  label = gtk_label_new (_("Note: Icon and time cannot be hidden simultaneously."));
+  gtk_widget_set_halign (label, GTK_ALIGN_START);
+  gtk_container_add (GTK_CONTAINER (vbox), label);
+  gtk_widget_show (label);
+
+  checkbutton = gtk_check_button_new_with_label (_("Display icon"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_icon);
+  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_icon_toggled), time_out);
+  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (_("Display remaining time in the panel"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_time);
+  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_time_toggled), time_out);
+  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (_("Display hours"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_hours);
+  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_hours_toggled), time_out);
+  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (_("Display seconds"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_seconds);
+  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_seconds_toggled), time_out);
+  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
+  gtk_widget_show (checkbutton);
+
+  sep = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
+  gtk_box_pack_start (GTK_BOX (page), sep, FALSE, TRUE, 0);
+  gtk_widget_show (sep);
+
+  /* Global language frame */
+  framebox = xfce_gtk_frame_box_new (_("Language"), &bin);
+  gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
+  gtk_widget_show (framebox);
+
   grid = gtk_grid_new ();
   gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
   gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
-  gtk_container_add (GTK_CONTAINER (timebin), grid);
+  gtk_container_add (GTK_CONTAINER (bin), grid);
   gtk_widget_show (grid);
 
-  /* Create the labels for the minutes and seconds spins */
+  label = gtk_label_new (_("Interface language:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 0, 1, 1);
+  gtk_widget_show (label);
+  combo = gtk_combo_box_text_new ();
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Follow system language"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("English"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Simplified Chinese"));
+  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->ui_language);
+  g_signal_connect (combo, "changed", G_CALLBACK (time_out_ui_language_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), combo, 1, 0, 1, 1);
+  gtk_widget_set_hexpand (combo, TRUE);
+  gtk_widget_show (combo);
+
+  label = gtk_label_new (_("Break window language:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
+  gtk_widget_show (label);
+  combo = gtk_combo_box_text_new ();
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Follow system language"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("English"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Simplified Chinese"));
+  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->break_window_language);
+  g_signal_connect (combo, "changed", G_CALLBACK (time_out_break_window_language_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), combo, 1, 1, 1, 1);
+  gtk_widget_set_hexpand (combo, TRUE);
+  gtk_widget_show (combo);
+
+  sep = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
+  gtk_box_pack_start (GTK_BOX (page), sep, FALSE, TRUE, 0);
+  gtk_widget_show (sep);
+
+  checkbutton = gtk_check_button_new_with_label (_("Display next reminder countdown in the panel"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_reminder);
+  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_reminder_toggled), time_out);
+  gtk_box_pack_start (GTK_BOX (page), checkbutton, FALSE, TRUE, 0);
+  gtk_widget_show (checkbutton);
+
+  /* ============================================================
+   * Tab 2: Eye protection (time settings + behaviour + smart breaks)
+   * ============================================================ */
+  page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_container_set_border_width (GTK_CONTAINER (page), 6);
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, gtk_label_new (_("Eye protection")));
+  gtk_widget_show (page);
+
+  /* --- Time settings --- */
+  framebox = xfce_gtk_frame_box_new (_("Time settings"), &bin);
+  gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
+  gtk_widget_show (framebox);
+
+  grid = gtk_grid_new ();
+  gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
+  gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+  gtk_container_add (GTK_CONTAINER (bin), grid);
+  gtk_widget_show (grid);
+
   label = gtk_label_new (_("Minutes"));
   gtk_label_set_yalign (GTK_LABEL (label), 0.5);
   gtk_grid_attach (GTK_GRID (grid), label, 1, 0, 1, 1);
   gtk_widget_show (label);
-
   label = gtk_label_new (_("Seconds"));
   gtk_label_set_yalign (GTK_LABEL (label), 0.5);
   gtk_grid_attach (GTK_GRID (grid), label, 2, 0, 1, 1);
   gtk_widget_show (label);
 
-  /* Create break countdown time label */
   label = gtk_label_new (_("Time between breaks:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
   gtk_widget_show (label);
-
-  /* Create break countdown time minute spin */
   spin = gtk_spin_button_new_with_range (1, 24 * 60, 1);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->break_countdown_seconds / 60);
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 1, 1, 1);
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
-
-  /* Store reference on the spin button in the plugin */
-  g_object_set_data (G_OBJECT (time_out->plugin), "break-countdown-minutes-spin", spin);
-
-  /* Create break countdown time minute spin */
+  g_object_set_data (G_OBJECT (plugin), "break-countdown-minutes-spin", spin);
   spin = gtk_spin_button_new_with_range (0, 59, 1);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->break_countdown_seconds % 60);
   gtk_grid_attach (GTK_GRID (grid), spin, 2, 1, 1, 1);
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
+  g_object_set_data (G_OBJECT (plugin), "break-countdown-seconds-spin", spin);
 
-  /* Store reference on the spin button in the plugin */
-  g_object_set_data (G_OBJECT (time_out->plugin), "break-countdown-seconds-spin", spin);
-
-  /* Create lock countdown time label */
   label = gtk_label_new (_("Break length:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_grid_attach (GTK_GRID (grid), label, 0, 2, 1, 1);
   gtk_widget_show (label);
-
-  /* Create lock countdown time spins */
   spin = gtk_spin_button_new_with_range (0, 24 * 60, 1);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->lock_countdown_seconds / 60);
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_lock_countdown_minutes_changed), time_out);
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 2, 1, 1);
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
-
   spin = gtk_spin_button_new_with_range (0, 59, 1);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->lock_countdown_seconds % 60);
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_lock_countdown_seconds_changed), time_out);
@@ -760,20 +1050,16 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
 
-  /* Create postpone countdown time label */
   label = gtk_label_new (_("Postpone length:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_grid_attach (GTK_GRID (grid), label, 0, 3, 1, 1);
   gtk_widget_show (label);
-
-  /* Create postpone countdown time spins */
   spin = gtk_spin_button_new_with_range (0, 24 * 60, 1);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->postpone_countdown_seconds / 60);
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_postpone_countdown_minutes_changed), time_out);
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 3, 1, 1);
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
-
   spin = gtk_spin_button_new_with_range (0, 59, 1);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->postpone_countdown_seconds % 60);
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_postpone_countdown_seconds_changed), time_out);
@@ -781,247 +1067,188 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
 
-  /* Create behaviour section */
-  framebox = xfce_gtk_frame_box_new (_("Behaviour"), &behaviourbin);
+  /* --- Behaviour --- */
+  framebox = xfce_gtk_frame_box_new (_("Behaviour"), &bin);
   gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
-  gtk_box_pack_start (GTK_BOX (gtk_dialog_get_content_area (GTK_DIALOG (dialog))), framebox, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
   gtk_widget_show (framebox);
 
-  /* Create behaviour box */
   vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
-  gtk_container_add (GTK_CONTAINER (behaviourbin), vbox);
+  gtk_container_add (GTK_CONTAINER (bin), vbox);
   gtk_widget_show (vbox);
 
-  /* Create postpone check button */
   checkbutton = gtk_check_button_new_with_label (_("Allow postpone"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->allow_postpone);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_allow_postpone_toggled), time_out);
   gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
   gtk_widget_show (checkbutton);
 
-  /* Create cancel check button */
   checkbutton = gtk_check_button_new_with_label (_("Allow cancel break"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->allow_cancel);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_allow_cancel_toggled), time_out);
   gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
   gtk_widget_show (checkbutton);
 
-  /* Create resume check button */
   checkbutton = gtk_check_button_new_with_label (_("Resume automatically"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->auto_resume);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_auto_resume_toggled), time_out);
   gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
   gtk_widget_show (checkbutton);
 
-  /* Create strict mode check button */
   checkbutton = gtk_check_button_new_with_label (_("Strict mode (no postpone or skip)"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->strict_mode);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_strict_mode_toggled), time_out);
   gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
   gtk_widget_show (checkbutton);
 
-  /* Create smart breaks section */
-  framebox = xfce_gtk_frame_box_new (_("Smart breaks"), &smartbin);
+  /* --- Smart breaks (eye-protection logic) --- */
+  framebox = xfce_gtk_frame_box_new (_("Smart breaks"), &bin);
   gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
-  gtk_box_pack_start (GTK_BOX (gtk_dialog_get_content_area (GTK_DIALOG (dialog))), framebox, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
   gtk_widget_show (framebox);
 
-  smartgrid = gtk_grid_new ();
-  gtk_grid_set_row_spacing (GTK_GRID (smartgrid), 6);
-  gtk_grid_set_column_spacing (GTK_GRID (smartgrid), 12);
-  gtk_container_add (GTK_CONTAINER (smartbin), smartgrid);
-  gtk_widget_show (smartgrid);
+  grid = gtk_grid_new ();
+  gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
+  gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+  gtk_container_add (GTK_CONTAINER (bin), grid);
+  gtk_widget_show (grid);
 
-  /* Idle detection toggle */
   checkbutton = gtk_check_button_new_with_label (_("Pause timer when idle"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->idle_detection);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_idle_detection_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), checkbutton, 0, 0, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 0, 2, 1);
   gtk_widget_show (checkbutton);
-  g_object_set_data (G_OBJECT (time_out->plugin), "idle-detection-check", checkbutton);
+  g_object_set_data (G_OBJECT (plugin), "idle-detection-check", checkbutton);
 
-  /* Idle threshold spin (minutes) */
   label = gtk_label_new (_("Idle threshold (minutes):"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (smartgrid), label, 0, 1, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
   gtk_widget_show (label);
-
   spin = gtk_spin_button_new_with_range (1, 24 * 60, 1);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->idle_threshold_seconds / 60);
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_idle_threshold_changed), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), spin, 1, 1, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 1, 1, 1);
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
 
-  /* Pre-break notice spin (seconds) */
   label = gtk_label_new (_("Notice before break (seconds, 0 = off):"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (smartgrid), label, 0, 2, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 2, 1, 1);
   gtk_widget_show (label);
-
   spin = gtk_spin_button_new_with_range (0, 600, 1);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->prebreak_seconds);
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_prebreak_changed), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), spin, 1, 2, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 2, 1, 1);
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
 
-  /* Break action combo */
+  label = gtk_label_new (_("Skip/postpone disabled period (seconds):"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 3, 1, 1);
+  gtk_widget_show (label);
+  spin = gtk_spin_button_new_with_range (0, 120, 1);
+  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->skip_disable_seconds);
+  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_skip_disable_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 3, 1, 1);
+  gtk_widget_show (spin);
+
+  checkbutton = gtk_check_button_new_with_label (_("Show a random message during breaks"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->random_messages);
+  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_random_messages_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 4, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (_("Persist the internal state"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->persist_state);
+  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_persist_state_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 5, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  label = gtk_label_new (_("Cancel window (seconds, 0 = whole break):"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 6, 1, 1);
+  gtk_widget_show (label);
+  spin = gtk_spin_button_new_with_range (0, 600, 1);
+  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->cancel_window_seconds);
+  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_cancel_window_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 6, 1, 1);
+  gtk_widget_show (spin);
+
+  label = gtk_label_new (_("Postpone window (seconds, 0 = whole break):"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 7, 1, 1);
+  gtk_widget_show (label);
+  spin = gtk_spin_button_new_with_range (0, 600, 1);
+  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->postpone_window_seconds);
+  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_postpone_window_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 7, 1, 1);
+  gtk_widget_show (spin);
+
   label = gtk_label_new (_("During break:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (smartgrid), label, 0, 3, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 8, 1, 1);
   gtk_widget_show (label);
-
   combo = gtk_combo_box_text_new ();
   gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Lock screen window"));
   gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Start screensaver"));
   gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Show an image"));
   gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->break_action);
   g_signal_connect (combo, "changed", G_CALLBACK (time_out_break_action_changed), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), combo, 1, 3, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), combo, 1, 8, 1, 1);
   gtk_widget_set_hexpand (combo, TRUE);
   gtk_widget_show (combo);
 
-  /* Image file chooser */
   label = gtk_label_new (_("Image file:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (smartgrid), label, 0, 4, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 9, 1, 1);
   gtk_widget_show (label);
-
   filebutton = gtk_file_chooser_button_new (_("Select break image"), GTK_FILE_CHOOSER_ACTION_OPEN);
   if (time_out->break_image_path != NULL)
     gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_image_path);
   g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_image_file_set), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), filebutton, 1, 4, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 9, 1, 1);
   gtk_widget_set_hexpand (filebutton, TRUE);
   gtk_widget_show (filebutton);
-  g_object_set_data (G_OBJECT (time_out->plugin), "break-image-filebutton", filebutton);
-  /* Only sensitive when the image action is selected */
+  g_object_set_data (G_OBJECT (plugin), "break-image-filebutton", filebutton);
   gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
 
-  /* Disable skip/postpone period (seconds) */
-  label = gtk_label_new (_("Skip/postpone disabled period (seconds):"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (smartgrid), label, 0, 5, 1, 1);
-  gtk_widget_show (label);
-  spin = gtk_spin_button_new_with_range (0, 120, 1);
-  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->skip_disable_seconds);
-  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_skip_disable_changed), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), spin, 1, 5, 1, 1);
-  gtk_widget_show (spin);
-
-  /* Fade in when breaks start */
   checkbutton = gtk_check_button_new_with_label (_("Fade in when breaks start"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->fade_in);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_fade_in_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), checkbutton, 0, 6, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 10, 2, 1);
   gtk_widget_show (checkbutton);
 
-  /* Fade in duration (milliseconds) */
   label = gtk_label_new (_("Fade in duration (milliseconds):"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (smartgrid), label, 0, 7, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 11, 1, 1);
   gtk_widget_show (label);
   spin = gtk_spin_button_new_with_range (100, 10000, 100);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->fade_in_duration_ms);
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_fade_duration_changed), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), spin, 1, 7, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 11, 1, 1);
   gtk_widget_show (spin);
 
-  /* Show random break messages */
-  checkbutton = gtk_check_button_new_with_label (_("Show a random message during breaks"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->random_messages);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_random_messages_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), checkbutton, 0, 8, 2, 1);
-  gtk_widget_show (checkbutton);
+  /* ============================================================
+   * Tab 3: Timed reminders (alarm engine UI)
+   * ============================================================ */
+  page = chronoguard_alarm_ui_build_tab (time_out->alarm_engine, GTK_WINDOW (dialog));
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, gtk_label_new (_("Timed reminders")));
 
-  /* Persist internal state across restarts */
-  checkbutton = gtk_check_button_new_with_label (_("Persist the internal state"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->persist_state);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_persist_state_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), checkbutton, 0, 9, 2, 1);
-  gtk_widget_show (checkbutton);
+  /* ============================================================
+   * Tab 4: Screen saver (placeholder for future planning)
+   * ============================================================ */
+  page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_container_set_border_width (GTK_CONTAINER (page), 12);
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, gtk_label_new (_("Screen saver")));
+  gtk_widget_show (page);
 
-  /* Cancel window (seconds): 0 keeps the cancel button for the whole break */
-  label = gtk_label_new (_("Cancel window (seconds, 0 = whole break):"));
+  label = gtk_label_new (_("Screen saver settings will be available in a future release.\n\n"
+                           "Currently the break action (lock window / screensaver / image)\n"
+                           "and fade-in options are configured under \"Eye protection\"."));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (smartgrid), label, 0, 10, 1, 1);
+  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
+  gtk_box_pack_start (GTK_BOX (page), label, FALSE, FALSE, 0);
   gtk_widget_show (label);
-  spin = gtk_spin_button_new_with_range (0, 600, 1);
-  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->cancel_window_seconds);
-  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_cancel_window_changed), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), spin, 1, 10, 1, 1);
-  gtk_widget_show (spin);
-
-  /* Postpone window (seconds): 0 keeps the postpone button for the whole break */
-  label = gtk_label_new (_("Postpone window (seconds, 0 = whole break):"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (smartgrid), label, 0, 11, 1, 1);
-  gtk_widget_show (label);
-  spin = gtk_spin_button_new_with_range (0, 600, 1);
-  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->postpone_window_seconds);
-  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_postpone_window_changed), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), spin, 1, 11, 1, 1);
-  gtk_widget_show (spin);
-
-  /* Language used inside the break window (independent of the system locale) */
-  label = gtk_label_new (_("Break window language:"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (smartgrid), label, 0, 12, 1, 1);
-  gtk_widget_show (label);
-  combo = gtk_combo_box_text_new ();
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Follow system language"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("English"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("简体中文"));
-  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->break_window_language);
-  g_signal_connect (combo, "changed", G_CALLBACK (time_out_break_window_language_changed), time_out);
-  gtk_grid_attach (GTK_GRID (smartgrid), combo, 1, 12, 1, 1);
-  gtk_widget_set_hexpand (combo, TRUE);
-  gtk_widget_show (combo);
-
-  /* Create appearance section */
-  framebox = xfce_gtk_frame_box_new (_("Appearance"), &appearancebin);
-  gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
-  gtk_box_pack_start (GTK_BOX (gtk_dialog_get_content_area (GTK_DIALOG (dialog))), framebox, TRUE, TRUE, 0);
-  gtk_widget_show (framebox);
-
-  /* Create appearance box */
-  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
-  gtk_container_add (GTK_CONTAINER (appearancebin), vbox);
-  gtk_widget_show (vbox);
-
-  /* Create note label */
-  label = gtk_label_new(_("Note: Icon and time cannot be hidden simultaneously."));
-  gtk_container_add (GTK_CONTAINER (vbox), label);
-  gtk_widget_show(label);
-
-  /* Create display icon check button */
-  checkbutton = gtk_check_button_new_with_label (_("Display icon"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_icon);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_icon_toggled), time_out);
-  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
-  gtk_widget_show (checkbutton);
-
-  /* Create display time check button */
-  checkbutton = gtk_check_button_new_with_label (_("Display remaining time in the panel"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_time);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_time_toggled), time_out);
-  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
-  gtk_widget_show (checkbutton);
-
-  /* Create display hours check button */
-  checkbutton = gtk_check_button_new_with_label (_("Display hours"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_hours);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_hours_toggled), time_out);
-  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
-  gtk_widget_show (checkbutton);
-
-  /* Create display seconds check button */
-  checkbutton = gtk_check_button_new_with_label (_("Display seconds"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_seconds);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_seconds_toggled), time_out);
-  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
-  gtk_widget_show (checkbutton);
 
   /* Show the entire dialog */
   gtk_widget_show (dialog);
@@ -1345,9 +1572,50 @@ time_out_break_window_language_changed (GtkComboBox   *combo,
                                      (TimeOutLang) time_out->break_window_language);
 }
 
+/* Global interface language: apply the locale immediately. Existing labels
+ * in the open dialog keep their text until it is reopened; newly created UI
+ * (and the next dialog) uses the new language. */
+static void
+time_out_ui_language_changed (GtkComboBox   *combo,
+                              TimeOutPlugin *time_out)
+{
+  g_return_if_fail (GTK_IS_COMBO_BOX (combo));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->ui_language = gtk_combo_box_get_active (combo);
+  if (time_out->ui_language < 0)
+    time_out->ui_language = 0;
+  chronoguard_apply_ui_language (time_out->ui_language);
+}
+
+/* Show/hide the next-reminder countdown in the panel. */
+static void
+time_out_display_reminder_toggled (GtkToggleButton *button,
+                                   TimeOutPlugin   *time_out)
+{
+  gboolean active;
+
+  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (button));
+  g_return_if_fail (time_out != NULL);
+
+  active = gtk_toggle_button_get_active (button);
+  time_out->display_reminder = active;
+
+  if (time_out->reminder_icon != NULL)
+    gtk_widget_set_visible (time_out->reminder_icon, active);
+  if (time_out->reminder_label != NULL)
+    {
+      gtk_widget_set_visible (time_out->reminder_label, active);
+      if (active)
+        time_out_refresh_reminder_display (time_out);
+      else
+        gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "");
+    }
+}
 
 
-static void 
+
+static void
 time_out_display_time_toggled (GtkToggleButton *toggle_button,
                                TimeOutPlugin   *time_out)
 {
@@ -1452,6 +1720,10 @@ time_out_load_settings (TimeOutPlugin *time_out)
   gint     postpone_window_seconds = DEFAULT_POSTPONE_WINDOW_SECONDS;
   gint     break_window_language = DEFAULT_BREAK_WINDOW_LANGUAGE;
 
+  /* Global UI language + reminder display */
+  gint      ui_language = DEFAULT_UI_LANGUAGE;
+  gboolean  display_reminder = DEFAULT_DISPLAY_REMINDER;
+
   g_return_if_fail (time_out != NULL);
 
   /* Search for the config file */
@@ -1494,6 +1766,11 @@ time_out_load_settings (TimeOutPlugin *time_out)
           cancel_window_seconds = xfce_rc_read_int_entry (rc, "chronoguard-cancel-window-seconds", cancel_window_seconds);
           postpone_window_seconds = xfce_rc_read_int_entry (rc, "chronoguard-postpone-window-seconds", postpone_window_seconds);
           break_window_language = xfce_rc_read_int_entry (rc, "chronoguard-break-window-language", break_window_language);
+          ui_language = xfce_rc_read_int_entry (rc, "chronoguard-ui-language", ui_language);
+          display_reminder = xfce_rc_read_bool_entry (rc, "chronoguard-display-reminder", display_reminder);
+
+          /* Load timed reminders from their own rc groups */
+          chronoguard_alarm_engine_load (time_out->alarm_engine, rc);
 
           /* Close file handle */
           xfce_rc_close (rc);
@@ -1534,10 +1811,20 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->cancel_window_seconds = cancel_window_seconds;
   time_out->postpone_window_seconds = postpone_window_seconds;
   time_out->break_window_language = break_window_language;
+  time_out->ui_language = ui_language;
+  time_out->display_reminder = display_reminder;
 
   /* Push the language to the break window (applies to the next break) */
   time_out_lock_screen_set_language (time_out->lock_screen,
                                      (TimeOutLang) time_out->break_window_language);
+
+  /* Apply the global UI language and panel reminder visibility */
+  chronoguard_apply_ui_language (time_out->ui_language);
+  if (time_out->reminder_icon != NULL)
+    {
+      gtk_widget_set_visible (time_out->reminder_icon, time_out->display_reminder);
+      gtk_widget_set_visible (time_out->reminder_label, time_out->display_reminder);
+    }
 }
 
 
@@ -1591,6 +1878,11 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_int_entry (rc, "chronoguard-cancel-window-seconds", time_out->cancel_window_seconds);
           xfce_rc_write_int_entry (rc, "chronoguard-postpone-window-seconds", time_out->postpone_window_seconds);
           xfce_rc_write_int_entry (rc, "chronoguard-break-window-language", time_out->break_window_language);
+          xfce_rc_write_int_entry (rc, "chronoguard-ui-language", time_out->ui_language);
+          xfce_rc_write_bool_entry (rc, "chronoguard-display-reminder", time_out->display_reminder);
+
+          /* Save timed reminders into their own rc groups */
+          chronoguard_alarm_engine_save (time_out->alarm_engine, rc);
 
           /* Close file handle */
           xfce_rc_close (rc);

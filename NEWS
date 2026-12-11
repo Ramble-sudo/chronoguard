@@ -1,3 +1,21 @@
+1.1.0 (2026-12-11)
+=====
+Major UI redesign and timed reminders:
+
+- Properties dialog is now a 4-tab notebook: Display, Eye protection,
+  Timed reminders and Screen saver (placeholder for future planning).
+- Added a full timed-reminder (alarm) engine derived from xfce4-timer-plugin:
+  multiple named reminders, countdown or time-of-day (24h/UTC), command to
+  run, auto-start on panel load, chained next alarm, and repeating commands
+  with configurable count/interval. Reminders persist in the plugin rc file.
+- Panel now shows an eye icon + countdown of the nearest active reminder,
+  toggleable from the Display tab.
+- Added a global interface language switch (follow system / English /
+  Simplified Chinese) that switches the dialog, tooltips and notifications
+  via LANGUAGE + setlocale. Break-window language remains independent.
+- Added "Add reminder..." to the panel right-click menu.
+- Completed zh_CN translations for all new strings.
+
 1.0.0 (2026-12-11)
 =====
 First release of ChronoGuard, an independent fork of xfce4-time-out-plugin.

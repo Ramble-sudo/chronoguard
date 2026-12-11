@@ -1,0 +1,815 @@
+/* vim:set et ai sw=2 sts=2: */
+/*-
+ * Copyright (c) 2026 ramble
+ * Derived in part from xfce4-timer-plugin (XFCE team, GPL-2.0-or-later).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License as
+ * published by the Free Software Foundation; either version 2 of
+ * the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program; if not, write to the
+ * Free Software Foundation, Inc., 59 Temple Place - Suite 330,
+ * Boston, MA 02111-1307, USA.
+ */
+
+#ifdef HAVE_CONFIG_H
+#include <config.h>
+#endif
+
+#include <glib.h>
+#include <glib/gi18n-lib.h>
+#include <gtk/gtk.h>
+#include <libxfce4util/libxfce4util.h>
+
+#include "chronoguard-alarm.h"
+
+struct _ChronoGuardAlarm
+{
+  gchar    *name;
+  gchar    *command;
+  gchar    *info;
+  gint      time;              /* countdown seconds, or wall-clock minutes */
+  gboolean  is_countdown;
+  gboolean  is_utc;
+  gboolean  auto_start;
+
+  gboolean  timer_on;
+  gboolean  is_paused;
+  gboolean  is_repeating;
+  gint      rem_repetitions;
+
+  ChronoGuardAlarm *next_alarm;
+  gint      next_index;        /* persisted index of next alarm, -1 = none */
+
+  GTimer   *timer;
+  guint     timeout_id;
+  guint     repeat_timeout_id;
+  gint      timeout_period_in_sec;
+
+  gint      index;             /* stable position in engine list */
+  gpointer  engine;            /* owning engine */
+};
+
+struct _ChronoGuardAlarmEngine
+{
+  GList    *alarms;
+  gboolean  nowin_if_command;
+  gboolean  use_global_command;
+  gchar    *global_command;
+  gboolean  repeat_command;
+  gint      repetitions;
+  gint      repeat_interval;
+  guint     update_timeout_id; /* single shared tick for all alarms */
+};
+
+
+/* ==================== Alarm ==================== */
+
+ChronoGuardAlarm *
+chronoguard_alarm_new (const gchar *name)
+{
+  ChronoGuardAlarm *alarm = g_new0 (ChronoGuardAlarm, 1);
+
+  alarm->name = g_strdup (name != NULL ? name : "");
+  alarm->command = g_strdup ("");
+  alarm->info = g_strdup ("");
+  alarm->time = 300;
+  alarm->is_countdown = TRUE;
+  alarm->is_utc = FALSE;
+  alarm->auto_start = FALSE;
+  alarm->next_index = -1;
+  alarm->index = -1;
+  alarm->engine = NULL;
+
+  return alarm;
+}
+
+void
+chronoguard_alarm_free (ChronoGuardAlarm *alarm)
+{
+  if (alarm == NULL)
+    return;
+
+  if (alarm->timer != NULL)
+    g_timer_destroy (alarm->timer);
+  if (alarm->timeout_id != 0)
+    g_source_remove (alarm->timeout_id);
+  if (alarm->repeat_timeout_id != 0)
+    g_source_remove (alarm->repeat_timeout_id);
+
+  g_free (alarm->name);
+  g_free (alarm->command);
+  g_free (alarm->info);
+  g_free (alarm);
+}
+
+const gchar *
+chronoguard_alarm_get_name (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->name : "";
+}
+
+void
+chronoguard_alarm_set_name (ChronoGuardAlarm *alarm, const gchar *name)
+{
+  g_return_if_fail (alarm != NULL);
+  g_free (alarm->name);
+  alarm->name = g_strdup (name != NULL ? name : "");
+}
+
+const gchar *
+chronoguard_alarm_get_command (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->command : "";
+}
+
+void
+chronoguard_alarm_set_command (ChronoGuardAlarm *alarm, const gchar *command)
+{
+  g_return_if_fail (alarm != NULL);
+  g_free (alarm->command);
+  alarm->command = g_strdup (command != NULL ? command : "");
+}
+
+const gchar *
+chronoguard_alarm_get_info (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->info : "";
+}
+
+void
+chronoguard_alarm_set_info (ChronoGuardAlarm *alarm, const gchar *info)
+{
+  g_return_if_fail (alarm != NULL);
+  g_free (alarm->info);
+  alarm->info = g_strdup (info != NULL ? info : "");
+}
+
+gint
+chronoguard_alarm_get_time (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->time : 0;
+}
+
+void
+chronoguard_alarm_set_time (ChronoGuardAlarm *alarm, gint time)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->time = time;
+}
+
+gboolean
+chronoguard_alarm_get_is_countdown (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->is_countdown : TRUE;
+}
+
+void
+chronoguard_alarm_set_is_countdown (ChronoGuardAlarm *alarm, gboolean value)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->is_countdown = value;
+}
+
+gboolean
+chronoguard_alarm_get_is_utc (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->is_utc : FALSE;
+}
+
+void
+chronoguard_alarm_set_is_utc (ChronoGuardAlarm *alarm, gboolean value)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->is_utc = value;
+}
+
+gboolean
+chronoguard_alarm_get_auto_start (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->auto_start : FALSE;
+}
+
+void
+chronoguard_alarm_set_auto_start (ChronoGuardAlarm *alarm, gboolean value)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->auto_start = value;
+}
+
+ChronoGuardAlarm *
+chronoguard_alarm_get_next_alarm (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->next_alarm : NULL;
+}
+
+void
+chronoguard_alarm_set_next_alarm (ChronoGuardAlarm *alarm, ChronoGuardAlarm *next)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->next_alarm = next;
+  alarm->next_index = (next != NULL) ? next->index : -1;
+}
+
+gboolean
+chronoguard_alarm_get_timer_on (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->timer_on : FALSE;
+}
+
+gboolean
+chronoguard_alarm_get_is_paused (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->is_paused : FALSE;
+}
+
+gint
+chronoguard_alarm_get_remaining (ChronoGuardAlarm *alarm)
+{
+  gint elapsed;
+
+  if (alarm == NULL || !alarm->timer_on || alarm->timer == NULL)
+    return -1;
+
+  elapsed = (gint) g_timer_elapsed (alarm->timer, NULL);
+  return alarm->timeout_period_in_sec - elapsed;
+}
+
+gint
+chronoguard_alarm_get_index (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->index : -1;
+}
+
+/* ==================== Engine lifecycle ==================== */
+
+ChronoGuardAlarmEngine *
+chronoguard_alarm_engine_new (void)
+{
+  ChronoGuardAlarmEngine *engine = g_new0 (ChronoGuardAlarmEngine, 1);
+
+  engine->global_command = g_strdup ("");
+  engine->repetitions = 1;
+  engine->repeat_interval = 10;
+
+  return engine;
+}
+
+void
+chronoguard_alarm_engine_free (ChronoGuardAlarmEngine *engine)
+{
+  GList *li;
+
+  if (engine == NULL)
+    return;
+
+  if (engine->update_timeout_id != 0)
+    g_source_remove (engine->update_timeout_id);
+
+  for (li = engine->alarms; li != NULL; li = li->next)
+    {
+      ChronoGuardAlarm *alarm = li->data;
+      alarm->engine = NULL;
+      chronoguard_alarm_free (alarm);
+    }
+  g_list_free (engine->alarms);
+
+  g_free (engine->global_command);
+  g_free (engine);
+}
+
+GList *
+chronoguard_alarm_engine_get_alarms (ChronoGuardAlarmEngine *engine)
+{
+  return engine != NULL ? engine->alarms : NULL;
+}
+
+static void
+alarm_engine_reindex (ChronoGuardAlarmEngine *engine)
+{
+  GList *li;
+  gint i = 0;
+
+  for (li = engine->alarms; li != NULL; li = li->next, i++)
+    ((ChronoGuardAlarm *) li->data)->index = i;
+}
+
+void
+chronoguard_alarm_engine_add (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  g_return_if_fail (engine != NULL && alarm != NULL);
+
+  if (g_list_find (engine->alarms, alarm) != NULL)
+    return;
+
+  alarm->engine = engine;
+  engine->alarms = g_list_append (engine->alarms, alarm);
+  alarm_engine_reindex (engine);
+}
+
+void
+chronoguard_alarm_engine_remove (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  GList *li;
+
+  g_return_if_fail (engine != NULL && alarm != NULL);
+
+  /* Clear any alarm that points at the one being removed */
+  for (li = engine->alarms; li != NULL; li = li->next)
+    {
+      ChronoGuardAlarm *a = li->data;
+      if (a->next_alarm == alarm)
+        a->next_alarm = NULL;
+    }
+
+  engine->alarms = g_list_remove (engine->alarms, alarm);
+  alarm->engine = NULL;
+  chronoguard_alarm_free (alarm);
+  alarm_engine_reindex (engine);
+}
+
+void
+chronoguard_alarm_engine_move_up (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  gint pos;
+
+  g_return_if_fail (engine != NULL && alarm != NULL);
+  pos = g_list_index (engine->alarms, alarm);
+  if (pos <= 0)
+    return;
+  engine->alarms = g_list_remove (engine->alarms, alarm);
+  engine->alarms = g_list_insert (engine->alarms, alarm, pos - 1);
+  alarm_engine_reindex (engine);
+}
+
+void
+chronoguard_alarm_engine_move_down (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  gint pos, len;
+
+  g_return_if_fail (engine != NULL && alarm != NULL);
+  pos = g_list_index (engine->alarms, alarm);
+  len = g_list_length (engine->alarms);
+  if (pos < 0 || pos >= len - 1)
+    return;
+  engine->alarms = g_list_remove (engine->alarms, alarm);
+  engine->alarms = g_list_insert (engine->alarms, alarm, pos + 1);
+  alarm_engine_reindex (engine);
+}
+
+void
+chronoguard_alarm_engine_clear (ChronoGuardAlarmEngine *engine)
+{
+  GList *li;
+
+  g_return_if_fail (engine != NULL);
+  for (li = engine->alarms; li != NULL; li = li->next)
+    {
+      ChronoGuardAlarm *alarm = li->data;
+      alarm->engine = NULL;
+      chronoguard_alarm_free (alarm);
+    }
+  g_list_free (engine->alarms);
+  engine->alarms = NULL;
+}
+
+/* ---- Global options ---- */
+
+gboolean
+chronoguard_alarm_engine_get_nowin_if_command (ChronoGuardAlarmEngine *engine)
+{ return engine ? engine->nowin_if_command : FALSE; }
+
+void
+chronoguard_alarm_engine_set_nowin_if_command (ChronoGuardAlarmEngine *engine, gboolean v)
+{ if (engine) engine->nowin_if_command = v; }
+
+gboolean
+chronoguard_alarm_engine_get_use_global_command (ChronoGuardAlarmEngine *engine)
+{ return engine ? engine->use_global_command : FALSE; }
+
+void
+chronoguard_alarm_engine_set_use_global_command (ChronoGuardAlarmEngine *engine, gboolean v)
+{ if (engine) engine->use_global_command = v; }
+
+const gchar *
+chronoguard_alarm_engine_get_global_command (ChronoGuardAlarmEngine *engine)
+{ return engine ? engine->global_command : ""; }
+
+void
+chronoguard_alarm_engine_set_global_command (ChronoGuardAlarmEngine *engine, const gchar *v)
+{
+  if (engine == NULL) return;
+  g_free (engine->global_command);
+  engine->global_command = g_strdup (v != NULL ? v : "");
+}
+
+gboolean
+chronoguard_alarm_engine_get_repeat_command (ChronoGuardAlarmEngine *engine)
+{ return engine ? engine->repeat_command : FALSE; }
+
+void
+chronoguard_alarm_engine_set_repeat_command (ChronoGuardAlarmEngine *engine, gboolean v)
+{ if (engine) engine->repeat_command = v; }
+
+gint
+chronoguard_alarm_engine_get_repetitions (ChronoGuardAlarmEngine *engine)
+{ return engine ? engine->repetitions : 1; }
+
+void
+chronoguard_alarm_engine_set_repetitions (ChronoGuardAlarmEngine *engine, gint v)
+{ if (engine) engine->repetitions = v; }
+
+gint
+chronoguard_alarm_engine_get_repeat_interval (ChronoGuardAlarmEngine *engine)
+{ return engine ? engine->repeat_interval : 10; }
+
+void
+chronoguard_alarm_engine_set_repeat_interval (ChronoGuardAlarmEngine *engine, gint v)
+{ if (engine) engine->repeat_interval = v; }
+
+/* ---- Timer engine ---- */
+
+#define ALARM_UPDATE_INTERVAL 1000 /* ms */
+
+static gboolean alarm_update_function (gpointer data);
+
+static void
+alarm_fire_notification (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  GtkWidget *dialog;
+  gchar *message, *title;
+
+  message = g_strdup_printf (_("Time is up for the reminder \"%s\"."), alarm->name);
+  title = g_strdup (_("ChronoGuard reminder"));
+
+  dialog = gtk_message_dialog_new (NULL, GTK_DIALOG_MODAL,
+                                   GTK_MESSAGE_INFO, GTK_BUTTONS_NONE,
+                                   "%s", message);
+  gtk_window_set_keep_above (GTK_WINDOW (dialog), TRUE);
+  gtk_window_set_title (GTK_WINDOW (dialog), title);
+  gtk_window_set_icon_name (GTK_WINDOW (dialog), "chronoguard");
+  gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Close"), GTK_RESPONSE_CLOSE);
+  gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Restart timer"), GTK_RESPONSE_ACCEPT);
+
+  if (gtk_dialog_run (GTK_DIALOG (dialog)) == GTK_RESPONSE_ACCEPT)
+    chronoguard_alarm_engine_restart_alarm (engine, alarm);
+
+  gtk_widget_destroy (dialog);
+  g_free (message);
+  g_free (title);
+}
+
+static gboolean
+alarm_repeat_command (gpointer data)
+{
+  ChronoGuardAlarm *alarm = data;
+  ChronoGuardAlarmEngine *engine = alarm->engine;
+
+  if (alarm->rem_repetitions <= 0)
+    {
+      alarm->repeat_timeout_id = 0;
+      alarm->is_repeating = FALSE;
+      return FALSE;
+    }
+
+  if (alarm->command && *alarm->command)
+    g_spawn_command_line_async (alarm->command, NULL);
+  else if (engine && engine->use_global_command && engine->global_command && *engine->global_command)
+    g_spawn_command_line_async (engine->global_command, NULL);
+
+  alarm->rem_repetitions--;
+  return TRUE;
+}
+
+void
+chronoguard_alarm_engine_start_alarm (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  gint timeout_period;
+  GDateTime *now;
+  gint cur_h, cur_m, cur_s;
+
+  g_return_if_fail (engine != NULL && alarm != NULL);
+
+  if (alarm->timer_on && alarm->timer != NULL)
+    g_timer_destroy (alarm->timer);
+
+  if (alarm->is_countdown)
+    {
+      timeout_period = alarm->time;
+    }
+  else
+    {
+      now = alarm->is_utc ? g_date_time_new_now_utc () : g_date_time_new_now_local ();
+      cur_h = g_date_time_get_hour (now);
+      cur_m = g_date_time_get_minute (now);
+      cur_s = g_date_time_get_second (now);
+      g_date_time_unref (now);
+      timeout_period = alarm->time * 60 - ((cur_h * 60 + cur_m) * 60 + cur_s);
+      if (timeout_period < 0)
+        timeout_period += 24 * 60 * 60;
+    }
+
+  if (timeout_period <= 0)
+    timeout_period = 1;
+
+  alarm->timeout_period_in_sec = timeout_period;
+  alarm->timer = g_timer_new ();
+  g_timer_start (alarm->timer);
+  alarm->timer_on = TRUE;
+  alarm->is_paused = FALSE;
+
+  if (engine->update_timeout_id == 0)
+    engine->update_timeout_id = g_timeout_add (ALARM_UPDATE_INTERVAL,
+                                               alarm_update_function, engine);
+}
+
+void
+chronoguard_alarm_engine_stop_alarm (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  g_return_if_fail (engine != NULL && alarm != NULL);
+
+  alarm->timer_on = FALSE;
+  alarm->is_paused = FALSE;
+  if (alarm->timer != NULL)
+    {
+      g_timer_destroy (alarm->timer);
+      alarm->timer = NULL;
+    }
+  if (alarm->repeat_timeout_id != 0)
+    {
+      g_source_remove (alarm->repeat_timeout_id);
+      alarm->repeat_timeout_id = 0;
+    }
+}
+
+void
+chronoguard_alarm_engine_restart_alarm (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  chronoguard_alarm_engine_stop_alarm (engine, alarm);
+  chronoguard_alarm_engine_start_alarm (engine, alarm);
+}
+
+void
+chronoguard_alarm_engine_toggle_pause (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  g_return_if_fail (engine != NULL && alarm != NULL);
+  if (!alarm->timer_on || alarm->timer == NULL)
+    return;
+
+  if (alarm->is_paused)
+    {
+      g_timer_start (alarm->timer);
+      alarm->is_paused = FALSE;
+    }
+  else
+    {
+      g_timer_stop (alarm->timer);
+      alarm->is_paused = TRUE;
+    }
+}
+
+void
+chronoguard_alarm_engine_start_auto (ChronoGuardAlarmEngine *engine)
+{
+  GList *li;
+  g_return_if_fail (engine != NULL);
+
+  for (li = engine->alarms; li != NULL; li = li->next)
+    {
+      ChronoGuardAlarm *alarm = li->data;
+      if (alarm->auto_start)
+        chronoguard_alarm_engine_start_alarm (engine, alarm);
+    }
+}
+
+ChronoGuardAlarm *
+chronoguard_alarm_engine_get_next_active (ChronoGuardAlarmEngine *engine)
+{
+  GList *li;
+  ChronoGuardAlarm *best = NULL;
+  gint best_remaining = G_MAXINT;
+
+  g_return_val_if_fail (engine != NULL, NULL);
+
+  for (li = engine->alarms; li != NULL; li = li->next)
+    {
+      ChronoGuardAlarm *alarm = li->data;
+      gint remaining;
+
+      if (!alarm->timer_on)
+        continue;
+      remaining = chronoguard_alarm_get_remaining (alarm);
+      if (remaining >= 0 && remaining < best_remaining)
+        {
+          best_remaining = remaining;
+          best = alarm;
+        }
+    }
+
+  return best;
+}
+
+static gboolean
+alarm_update_function (gpointer data)
+{
+  ChronoGuardAlarmEngine *engine = data;
+  GList *li, *next;
+  gboolean call_again = FALSE;
+
+  li = engine->alarms;
+  while (li != NULL)
+    {
+      ChronoGuardAlarm *alarm = li->data;
+      next = li->next;
+
+      if (alarm->timer_on)
+        {
+          if (chronoguard_alarm_get_remaining (alarm) > 0)
+            {
+              call_again = TRUE;
+            }
+          else
+            {
+              /* Timer expired */
+              if (alarm->timer != NULL)
+                {
+                  g_timer_destroy (alarm->timer);
+                  alarm->timer = NULL;
+                }
+              alarm->timer_on = FALSE;
+
+              /* Resolve command: per-alarm first, then global */
+              {
+                const gchar *command = NULL;
+                if (alarm->command && *alarm->command)
+                  command = alarm->command;
+                else if (engine->use_global_command && engine->global_command && *engine->global_command)
+                  command = engine->global_command;
+
+                if (command != NULL && *command != '\0')
+                  {
+                    g_spawn_command_line_async (command, NULL);
+                    if (engine->repeat_command)
+                      {
+                        alarm->is_repeating = TRUE;
+                        alarm->rem_repetitions = engine->repetitions;
+                        if (alarm->repeat_timeout_id != 0)
+                          g_source_remove (alarm->repeat_timeout_id);
+                        alarm->repeat_timeout_id = g_timeout_add (engine->repeat_interval * 1000,
+                                                                  alarm_repeat_command, alarm);
+                      }
+                  }
+                else if (!engine->nowin_if_command)
+                  {
+                    alarm_fire_notification (engine, alarm);
+                  }
+              }
+
+              /* Chain to the next alarm if configured */
+              if (alarm->next_alarm != NULL)
+                chronoguard_alarm_engine_start_alarm (engine, alarm->next_alarm);
+            }
+        }
+
+      li = next;
+    }
+
+  if (!call_again)
+    {
+      engine->update_timeout_id = 0;
+      return FALSE;
+    }
+  return TRUE;
+}
+
+/* ---- Persistence ---- */
+
+void
+chronoguard_alarm_engine_save (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
+{
+  XfceRc *rc = rc_ptr;
+  GList *li;
+  gchar groupname[64];
+  gint row = 0;
+
+  g_return_if_fail (engine != NULL && rc != NULL);
+
+  /* Delete old alarm groups only */
+  {
+    gchar **groups = xfce_rc_get_groups (rc);
+    gint n;
+    for (n = 0; groups[n] != NULL; n++)
+      {
+        if (g_str_has_prefix (groups[n], "chronoguard-alarm-"))
+          xfce_rc_delete_group (rc, groups[n], TRUE);
+      }
+    g_strfreev (groups);
+  }
+
+  for (li = engine->alarms; li != NULL; li = li->next, row++)
+    {
+      ChronoGuardAlarm *alarm = li->data;
+      g_snprintf (groupname, sizeof (groupname), "chronoguard-alarm-%d", row);
+      xfce_rc_set_group (rc, groupname);
+      xfce_rc_write_entry (rc, "name", alarm->name ? alarm->name : "");
+      xfce_rc_write_entry (rc, "command", alarm->command ? alarm->command : "");
+      xfce_rc_write_entry (rc, "info", alarm->info ? alarm->info : "");
+      xfce_rc_write_int_entry (rc, "time", alarm->time);
+      xfce_rc_write_bool_entry (rc, "is_countdown", alarm->is_countdown);
+      xfce_rc_write_bool_entry (rc, "is_utc", alarm->is_utc);
+      xfce_rc_write_bool_entry (rc, "autostart", alarm->auto_start);
+      if (alarm->next_alarm != NULL)
+        xfce_rc_write_int_entry (rc, "next", alarm->next_alarm->index);
+    }
+
+  xfce_rc_set_group (rc, "chronoguard-alarm-options");
+  xfce_rc_write_bool_entry (rc, "nowin-if-command", engine->nowin_if_command);
+  xfce_rc_write_bool_entry (rc, "use-global-command", engine->use_global_command);
+  xfce_rc_write_entry (rc, "global-command", engine->global_command ? engine->global_command : "");
+  xfce_rc_write_bool_entry (rc, "repeat-command", engine->repeat_command);
+  xfce_rc_write_int_entry (rc, "repetitions", engine->repetitions);
+  xfce_rc_write_int_entry (rc, "repeat-interval", engine->repeat_interval);
+}
+
+void
+chronoguard_alarm_engine_load (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
+{
+  XfceRc *rc = rc_ptr;
+  GList *alarms = NULL;
+  GList *li;
+  gint i;
+
+  g_return_if_fail (engine != NULL && rc != NULL);
+
+  chronoguard_alarm_engine_clear (engine);
+
+  /* First pass: create alarms */
+  for (i = 0; i < 1000; i++)
+    {
+      gchar groupname[64];
+      g_snprintf (groupname, sizeof (groupname), "chronoguard-alarm-%d", i);
+      if (!xfce_rc_has_group (rc, groupname))
+        break;
+
+      xfce_rc_set_group (rc, groupname);
+      {
+        ChronoGuardAlarm *alarm = chronoguard_alarm_new (
+            xfce_rc_read_entry (rc, "name", _("Reminder")));
+        chronoguard_alarm_set_command (
+            alarm, xfce_rc_read_entry (rc, "command", ""));
+        chronoguard_alarm_set_info (
+            alarm, xfce_rc_read_entry (rc, "info", ""));
+        chronoguard_alarm_set_time (
+            alarm, xfce_rc_read_int_entry (rc, "time", 0));
+        chronoguard_alarm_set_is_countdown (
+            alarm, xfce_rc_read_bool_entry (rc, "is_countdown", TRUE));
+        chronoguard_alarm_set_is_utc (
+            alarm, xfce_rc_read_bool_entry (rc, "is_utc", FALSE));
+        chronoguard_alarm_set_auto_start (
+            alarm, xfce_rc_read_bool_entry (rc, "autostart", FALSE));
+        alarms = g_list_append (alarms, alarm);
+      }
+    }
+
+  /* Assign to engine so indices are correct before resolving 'next' */
+  for (li = alarms; li != NULL; li = li->next)
+    chronoguard_alarm_engine_add (engine, li->data);
+  g_list_free (alarms);
+
+  /* Second pass: resolve next-alarm links by index */
+  for (i = 0; i < 1000; i++)
+    {
+      gchar groupname[64];
+      g_snprintf (groupname, sizeof (groupname), "chronoguard-alarm-%d", i);
+      if (!xfce_rc_has_group (rc, groupname))
+        break;
+      xfce_rc_set_group (rc, groupname);
+      if (xfce_rc_has_entry (rc, "next"))
+        {
+          ChronoGuardAlarm *alarm = g_list_nth_data (engine->alarms, i);
+          gint next_index = xfce_rc_read_int_entry (rc, "next", -1);
+          if (alarm != NULL)
+            chronoguard_alarm_set_next_alarm (
+                alarm, g_list_nth_data (engine->alarms, next_index));
+        }
+    }
+
+  if (xfce_rc_has_group (rc, "chronoguard-alarm-options"))
+    {
+      xfce_rc_set_group (rc, "chronoguard-alarm-options");
+      engine->nowin_if_command = xfce_rc_read_bool_entry (rc, "nowin-if-command", FALSE);
+      engine->use_global_command = xfce_rc_read_bool_entry (rc, "use-global-command", FALSE);
+      g_free (engine->global_command);
+      engine->global_command = g_strdup (xfce_rc_read_entry (rc, "global-command", ""));
+      engine->repeat_command = xfce_rc_read_bool_entry (rc, "repeat-command", FALSE);
+      engine->repetitions = xfce_rc_read_int_entry (rc, "repetitions", 1);
+      engine->repeat_interval = xfce_rc_read_int_entry (rc, "repeat-interval", 10);
+    }
+}

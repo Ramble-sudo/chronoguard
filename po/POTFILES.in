@@ -2,4 +2,6 @@ panel-plugin/chronoguard.c
 panel-plugin/chronoguard-lock-screen.c
 panel-plugin/chronoguard-countdown.c
 panel-plugin/chronoguard-fadeout.c
+panel-plugin/chronoguard-alarm.c
+panel-plugin/chronoguard-alarm-ui.c
 panel-plugin/chronoguard.desktop.in

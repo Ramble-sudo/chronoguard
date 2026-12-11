@@ -1,0 +1,619 @@
+/* vim:set et ai sw=2 sts=2: */
+/*-
+ * Copyright (c) 2026 ramble
+ * GPL-2.0-or-later. Derived in part from xfce4-timer-plugin (XFCE team).
+ */
+
+#ifdef HAVE_CONFIG_H
+#include <config.h>
+#endif
+
+#include <glib/gi18n-lib.h>
+#include <gtk/gtk.h>
+
+#include "chronoguard-alarm.h"
+#include "chronoguard-alarm-ui.h"
+
+typedef struct
+{
+  GtkWidget              *dialog;
+  GtkWidget              *name_entry;
+  GtkWidget              *command_entry;
+  GtkWidget              *info_entry;
+
+  GtkWidget              *rb_countdown;
+  GtkWidget              *spin_ch, *spin_cm, *spin_cs; /* countdown h:m:s */
+  GtkWidget              *rb_alarmtime;
+  GtkWidget              *spin_ah, *spin_am;          /* alarm time h:m */
+  GtkWidget              *cb_utc;
+
+  GtkWidget              *cb_autostart;
+  GtkWidget              *combo_next;
+
+  ChronoGuardAlarmEngine *engine;
+  ChronoGuardAlarm       *alarm;   /* non-NULL when editing */
+  gint                    next_index;
+} AlarmDialogData;
+
+/* Format the alarm time for the list view. */
+static gchar *
+format_alarm_time (ChronoGuardAlarm *alarm)
+{
+  if (chronoguard_alarm_get_is_countdown (alarm))
+    {
+      gint t = chronoguard_alarm_get_time (alarm);
+      return g_strdup_printf (_("%dh %02dm %02ds"), t / 3600, (t % 3600) / 60, t % 60);
+    }
+  else
+    {
+      gint t = chronoguard_alarm_get_time (alarm);
+      return g_strdup_printf (_("%02d:%02d%s"), t / 60, t % 60,
+                              chronoguard_alarm_get_is_utc (alarm) ? " UTC" : "");
+    }
+}
+
+/* Populate the "next alarm" combo. Index 0 = none, then alarms by index+1. */
+static void
+fill_next_combo (GtkComboBoxText *combo, ChronoGuardAlarmEngine *engine,
+                 ChronoGuardAlarm *current, gint selected_index)
+{
+  GList *li;
+
+  gtk_combo_box_text_remove_all (combo);
+  gtk_combo_box_text_append_text (combo, _("None"));
+
+  for (li = chronoguard_alarm_engine_get_alarms (engine);
+       li != NULL; li = li->next)
+    {
+      ChronoGuardAlarm *a = li->data;
+      if (a == current)
+        continue;
+      gtk_combo_box_text_append_text (combo, chronoguard_alarm_get_name (a));
+    }
+
+  /* selected_index maps to combo position: -1 -> 0, else position of that alarm.
+   * We store the alarm index directly in the dialog data instead. */
+  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), 0);
+  (void) selected_index;
+}
+
+static void
+on_countdown_toggled (GtkToggleButton *button, AlarmDialogData *data)
+{
+  gboolean countdown = gtk_toggle_button_get_active (button);
+  gtk_widget_set_sensitive (data->spin_ch, countdown);
+  gtk_widget_set_sensitive (data->spin_cm, countdown);
+  gtk_widget_set_sensitive (data->spin_cs, countdown);
+  gtk_widget_set_sensitive (data->spin_ah, !countdown);
+  gtk_widget_set_sensitive (data->spin_am, !countdown);
+  gtk_widget_set_sensitive (data->cb_utc, !countdown);
+}
+
+/* Build the add/edit alarm dialog. */
+static AlarmDialogData *
+build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
+                    ChronoGuardAlarm *alarm)
+{
+  AlarmDialogData *data = g_new0 (AlarmDialogData, 1);
+  GtkWidget *vbox, *hbox, *label;
+  GtkWidget *content;
+  gboolean is_edit = (alarm != NULL);
+
+  data->engine = engine;
+  data->alarm = alarm;
+
+  data->dialog = gtk_dialog_new_with_buttons (
+      is_edit ? _("Edit reminder") : _("Add new reminder"),
+      parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      _("_Cancel"), GTK_RESPONSE_CANCEL,
+      is_edit ? _("_Apply") : _("_Add"), GTK_RESPONSE_OK,
+      NULL);
+  gtk_window_set_icon_name (GTK_WINDOW (data->dialog), "chronoguard");
+  gtk_container_set_border_width (GTK_CONTAINER (gtk_dialog_get_content_area (GTK_DIALOG (data->dialog))), 12);
+  content = gtk_dialog_get_content_area (GTK_DIALOG (data->dialog));
+
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
+  gtk_container_add (GTK_CONTAINER (content), vbox);
+
+  /* Name */
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+  label = gtk_label_new (_("Name:"));
+  gtk_widget_set_size_request (label, 90, -1);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 0);
+  data->name_entry = gtk_entry_new ();
+  gtk_entry_set_text (GTK_ENTRY (data->name_entry),
+                      is_edit ? chronoguard_alarm_get_name (alarm) : _("Reminder"));
+  gtk_box_pack_start (GTK_BOX (hbox), data->name_entry, TRUE, TRUE, 0);
+
+  /* Countdown radio + h:m:s */
+  data->rb_countdown = gtk_radio_button_new_with_label (NULL,
+                         _("Countdown time (h:m:s)"));
+  gtk_box_pack_start (GTK_BOX (vbox), data->rb_countdown, FALSE, FALSE, 0);
+
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_margin_start (hbox, 24);
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+  data->spin_ch = gtk_spin_button_new_with_range (0, 999, 1);
+  data->spin_cm = gtk_spin_button_new_with_range (0, 59, 1);
+  data->spin_cs = gtk_spin_button_new_with_range (0, 59, 1);
+  gtk_box_pack_start (GTK_BOX (hbox), data->spin_ch, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (hbox), gtk_label_new (_("h")), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (hbox), data->spin_cm, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (hbox), gtk_label_new (_("m")), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (hbox), data->spin_cs, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (hbox), gtk_label_new (_("s")), FALSE, FALSE, 0);
+
+  /* Alarm time radio + h:m + UTC */
+  data->rb_alarmtime = gtk_radio_button_new_with_label (
+      gtk_radio_button_get_group (GTK_RADIO_BUTTON (data->rb_countdown)),
+      _("Alarm at time of day (24h)"));
+  gtk_box_pack_start (GTK_BOX (vbox), data->rb_alarmtime, FALSE, FALSE, 0);
+
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_margin_start (hbox, 24);
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+  data->spin_ah = gtk_spin_button_new_with_range (0, 23, 1);
+  data->spin_am = gtk_spin_button_new_with_range (0, 59, 1);
+  data->cb_utc = gtk_check_button_new_with_label (_("UTC"));
+  gtk_box_pack_start (GTK_BOX (hbox), data->spin_ah, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (hbox), gtk_label_new (":"), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (hbox), data->spin_am, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (hbox), data->cb_utc, FALSE, FALSE, 6);
+
+  /* Initialize time widgets from alarm */
+  if (is_edit)
+    {
+      gint t = chronoguard_alarm_get_time (alarm);
+      if (chronoguard_alarm_get_is_countdown (alarm))
+        {
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ch), t / 3600);
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cm), (t % 3600) / 60);
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cs), t % 60);
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ah), 0);
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_am), 0);
+        }
+      else
+        {
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ah), t / 60);
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_am), t % 60);
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ch), 0);
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cm), 0);
+          gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cs), 0);
+          gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_utc),
+                                        chronoguard_alarm_get_is_utc (alarm));
+        }
+      gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->rb_countdown),
+                                    chronoguard_alarm_get_is_countdown (alarm));
+      gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->rb_alarmtime),
+                                    !chronoguard_alarm_get_is_countdown (alarm));
+    }
+  else
+    {
+      gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ch), 0);
+      gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cm), 5);
+      gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_cs), 0);
+      gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_ah), 8);
+      gtk_spin_button_set_value (GTK_SPIN_BUTTON (data->spin_am), 0);
+      gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->rb_countdown), TRUE);
+    }
+  g_signal_connect (data->rb_countdown, "toggled",
+                    G_CALLBACK (on_countdown_toggled), data);
+  on_countdown_toggled (GTK_TOGGLE_BUTTON (data->rb_countdown), data);
+
+  /* Command to run */
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+  label = gtk_label_new (_("Command:"));
+  gtk_widget_set_size_request (label, 90, -1);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 0);
+  data->command_entry = gtk_entry_new ();
+  gtk_entry_set_placeholder_text (GTK_ENTRY (data->command_entry),
+                                  _("Optional, e.g. notify-send 'Break time'"));
+  if (is_edit && chronoguard_alarm_get_command (alarm))
+    gtk_entry_set_text (GTK_ENTRY (data->command_entry), chronoguard_alarm_get_command (alarm));
+  gtk_box_pack_start (GTK_BOX (hbox), data->command_entry, TRUE, TRUE, 0);
+
+  /* Note / info */
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+  label = gtk_label_new (_("Note:"));
+  gtk_widget_set_size_request (label, 90, -1);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 0);
+  data->info_entry = gtk_entry_new ();
+  if (is_edit && chronoguard_alarm_get_info (alarm))
+    gtk_entry_set_text (GTK_ENTRY (data->info_entry), chronoguard_alarm_get_info (alarm));
+  gtk_box_pack_start (GTK_BOX (hbox), data->info_entry, TRUE, TRUE, 0);
+
+  /* Auto start */
+  data->cb_autostart = gtk_check_button_new_with_label (_("Start automatically when panel loads"));
+  if (is_edit)
+    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_autostart),
+                                  chronoguard_alarm_get_auto_start (alarm));
+  gtk_box_pack_start (GTK_BOX (vbox), data->cb_autostart, FALSE, FALSE, 0);
+
+  /* Next alarm */
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+  label = gtk_label_new (_("Then start:"));
+  gtk_widget_set_size_request (label, 90, -1);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 0);
+  data->combo_next = gtk_combo_box_text_new ();
+  fill_next_combo (GTK_COMBO_BOX_TEXT (data->combo_next), engine, alarm, -1);
+  if (is_edit && chronoguard_alarm_get_next_alarm (alarm) != NULL)
+    {
+      /* Find the combo position matching the next alarm */
+      GList *li; gint pos = 0;
+      ChronoGuardAlarm *next = chronoguard_alarm_get_next_alarm (alarm);
+      for (li = chronoguard_alarm_engine_get_alarms (engine);
+           li != NULL; li = li->next)
+        {
+          ChronoGuardAlarm *a = li->data;
+          if (a == alarm) continue;
+          pos++;
+          if (a == next)
+            {
+              gtk_combo_box_set_active (GTK_COMBO_BOX (data->combo_next), pos);
+              break;
+            }
+        }
+    }
+  gtk_box_pack_start (GTK_BOX (hbox), data->combo_next, TRUE, TRUE, 0);
+
+  gtk_widget_show_all (data->dialog);
+
+  return data;
+}
+
+/* Read values from the dialog into an alarm object. */
+static void
+read_alarm_dialog (AlarmDialogData *data, ChronoGuardAlarm *alarm)
+{
+  const gchar *name = gtk_entry_get_text (GTK_ENTRY (data->name_entry));
+  const gchar *command = gtk_entry_get_text (GTK_ENTRY (data->command_entry));
+  const gchar *info = gtk_entry_get_text (GTK_ENTRY (data->info_entry));
+  gboolean countdown = gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->rb_countdown));
+
+  chronoguard_alarm_set_name (alarm, name);
+  chronoguard_alarm_set_command (alarm, command);
+  chronoguard_alarm_set_info (alarm, info);
+  chronoguard_alarm_set_is_countdown (alarm, countdown);
+  chronoguard_alarm_set_auto_start (
+      alarm, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->cb_autostart)));
+
+  if (countdown)
+    {
+      gint h = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_ch));
+      gint m = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_cm));
+      gint s = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_cs));
+      chronoguard_alarm_set_time (alarm, h * 3600 + m * 60 + s);
+    }
+  else
+    {
+      gint h = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_ah));
+      gint m = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_am));
+      chronoguard_alarm_set_is_utc (
+          alarm, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->cb_utc)));
+      chronoguard_alarm_set_time (alarm, h * 60 + m);
+    }
+
+  /* Resolve the "next alarm" combo selection back to an alarm pointer.
+   * Combo position 0 = None; position N = the N-th non-self alarm. */
+  {
+    gint active = gtk_combo_box_get_active (GTK_COMBO_BOX (data->combo_next));
+    ChronoGuardAlarm *next = NULL;
+    if (active > 0)
+      {
+        GList *li; gint pos = 0;
+        for (li = chronoguard_alarm_engine_get_alarms (data->engine);
+             li != NULL; li = li->next)
+          {
+            ChronoGuardAlarm *a = li->data;
+            if (a == alarm) continue;
+            pos++;
+            if (pos == active) { next = a; break; }
+          }
+      }
+    chronoguard_alarm_set_next_alarm (alarm, next);
+  }
+}
+
+static void
+free_alarm_dialog (AlarmDialogData *data)
+{
+  g_free (data);
+}
+
+void
+chronoguard_alarm_ui_add (GtkWindow *parent, ChronoGuardAlarmEngine *engine)
+{
+  AlarmDialogData *data = build_alarm_dialog (parent, engine, NULL);
+  if (gtk_dialog_run (GTK_DIALOG (data->dialog)) == GTK_RESPONSE_OK)
+    {
+      ChronoGuardAlarm *alarm = chronoguard_alarm_new (_("Reminder"));
+      read_alarm_dialog (data, alarm);
+      chronoguard_alarm_engine_add (engine, alarm);
+    }
+  gtk_widget_destroy (data->dialog);
+  free_alarm_dialog (data);
+}
+
+void
+chronoguard_alarm_ui_edit (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
+                           ChronoGuardAlarm *alarm)
+{
+  AlarmDialogData *data = build_alarm_dialog (parent, engine, alarm);
+  if (gtk_dialog_run (GTK_DIALOG (data->dialog)) == GTK_RESPONSE_OK)
+    {
+      read_alarm_dialog (data, alarm);
+    }
+  gtk_widget_destroy (data->dialog);
+  free_alarm_dialog (data);
+}
+
+/* ---- Tab 3: reminders list + global options ---- */
+
+typedef struct
+{
+  ChronoGuardAlarmEngine *engine;
+  GtkWindow              *parent;
+  GtkWidget              *tree;
+  GtkListStore           *store;
+} AlarmTabData;
+
+/* local variable block types for the tree view columns */
+
+enum { COL_NAME = 0, COL_TIME, COL_COMMAND, COL_ALARM, N_COLS };
+
+static void refresh_alarm_store (AlarmTabData *td);
+
+static void
+on_add_clicked (GtkButton *button, AlarmTabData *td)
+{
+  chronoguard_alarm_ui_add (td->parent, td->engine);
+  refresh_alarm_store (td);
+  (void) button;
+}
+
+static void
+on_edit_clicked (GtkButton *button, AlarmTabData *td)
+{
+  GtkTreeSelection *sel;
+  GtkTreeIter iter;
+  GtkTreeModel *model;
+  ChronoGuardAlarm *alarm = NULL;
+
+  sel = gtk_tree_view_get_selection (GTK_TREE_VIEW (td->tree));
+  if (gtk_tree_selection_get_selected (sel, &model, &iter))
+    gtk_tree_model_get (model, &iter, COL_ALARM, &alarm, -1);
+  if (alarm != NULL)
+    chronoguard_alarm_ui_edit (td->parent, td->engine, alarm);
+  refresh_alarm_store (td);
+  (void) button;
+}
+
+static void
+on_spin_repetitions_changed (GtkSpinButton *spin, ChronoGuardAlarmEngine *engine)
+{
+  chronoguard_alarm_engine_set_repetitions (engine,
+      gtk_spin_button_get_value_as_int (spin));
+}
+
+static void
+on_spin_interval_changed (GtkSpinButton *spin, ChronoGuardAlarmEngine *engine)
+{
+  chronoguard_alarm_engine_set_repeat_interval (engine,
+      gtk_spin_button_get_value_as_int (spin));
+}
+
+static void
+on_remove_clicked (GtkButton *button, AlarmTabData *td)
+{
+  GtkTreeSelection *sel;
+  GtkTreeIter iter;
+  GtkTreeModel *model;
+  ChronoGuardAlarm *alarm = NULL;
+
+  sel = gtk_tree_view_get_selection (GTK_TREE_VIEW (td->tree));
+  if (gtk_tree_selection_get_selected (sel, &model, &iter))
+    gtk_tree_model_get (model, &iter, COL_ALARM, &alarm, -1);
+  if (alarm != NULL)
+    chronoguard_alarm_engine_remove (td->engine, alarm);
+  refresh_alarm_store (td);
+  (void) button;
+}
+
+static void
+on_start_stop_clicked (GtkButton *button, AlarmTabData *td)
+{
+  GtkTreeSelection *sel;
+  GtkTreeIter iter;
+  GtkTreeModel *model;
+  ChronoGuardAlarm *alarm = NULL;
+
+  sel = gtk_tree_view_get_selection (GTK_TREE_VIEW (td->tree));
+  if (gtk_tree_selection_get_selected (sel, &model, &iter))
+    gtk_tree_model_get (model, &iter, COL_ALARM, &alarm, -1);
+  if (alarm != NULL)
+    {
+      if (chronoguard_alarm_get_timer_on (alarm))
+        chronoguard_alarm_engine_stop_alarm (td->engine, alarm);
+      else
+        chronoguard_alarm_engine_start_alarm (td->engine, alarm);
+    }
+  refresh_alarm_store (td);
+  (void) button;
+}
+
+static void
+on_selection_changed (GtkTreeSelection *sel, AlarmTabData *td)
+{
+  (void) sel; (void) td;
+}
+
+static void
+refresh_alarm_store (AlarmTabData *td)
+{
+  GList *li;
+  GtkTreeIter iter;
+
+  gtk_list_store_clear (td->store);
+  for (li = chronoguard_alarm_engine_get_alarms (td->engine); li != NULL; li = li->next)
+    {
+      ChronoGuardAlarm *alarm = li->data;
+      gchar *timestr = format_alarm_time (alarm);
+      const gchar *state = chronoguard_alarm_get_timer_on (alarm)
+                             ? (chronoguard_alarm_get_is_paused (alarm) ? _("paused") : _("running"))
+                             : _("stopped");
+      gchar *namestr = g_strdup_printf ("%s [%s]", chronoguard_alarm_get_name (alarm), state);
+      gtk_list_store_insert_with_values (td->store, &iter, -1,
+          COL_NAME, namestr,
+          COL_TIME, timestr,
+          COL_COMMAND, chronoguard_alarm_get_command (alarm),
+          COL_ALARM, alarm,
+          -1);
+      g_free (namestr);
+      g_free (timestr);
+    }
+}
+
+/* Global option toggles */
+static void
+on_nowin_toggled (GtkToggleButton *b, ChronoGuardAlarmEngine *e)
+{ chronoguard_alarm_engine_set_nowin_if_command (e, gtk_toggle_button_get_active (b)); }
+static void
+on_useglobal_toggled (GtkToggleButton *b, ChronoGuardAlarmEngine *e)
+{ chronoguard_alarm_engine_set_use_global_command (e, gtk_toggle_button_get_active (b)); }
+static void
+on_repeat_toggled (GtkToggleButton *b, ChronoGuardAlarmEngine *e)
+{ chronoguard_alarm_engine_set_repeat_command (e, gtk_toggle_button_get_active (b)); }
+static void
+on_globalcmd_changed (GtkEntry *entry, ChronoGuardAlarmEngine *e)
+{ chronoguard_alarm_engine_set_global_command (e, gtk_entry_get_text (entry)); }
+
+GtkWidget *
+chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *parent)
+{
+  AlarmTabData *td = g_new0 (AlarmTabData, 1);
+  GtkWidget *vbox, *hbox, *sw, *tree, *buttonbox, *button;
+  GtkWidget *label, *sep, *cb;
+  GtkCellRenderer *renderer;
+  GtkTreeViewColumn *col;
+  GtkTreeSelection *sel;
+
+  td->engine = engine;
+  td->parent = parent;
+
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
+  gtk_container_set_border_width (GTK_CONTAINER (vbox), 12);
+
+  /* List + buttons */
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, TRUE, TRUE, 0);
+
+  sw = gtk_scrolled_window_new (NULL, NULL);
+  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (sw), GTK_SHADOW_ETCHED_IN);
+  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (sw), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+  gtk_widget_set_size_request (sw, 360, 180);
+  gtk_box_pack_start (GTK_BOX (hbox), sw, TRUE, TRUE, 0);
+
+  td->store = gtk_list_store_new (N_COLS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_POINTER);
+  tree = gtk_tree_view_new_with_model (GTK_TREE_MODEL (td->store));
+  td->tree = tree;
+  g_object_unref (td->store);
+
+  renderer = gtk_cell_renderer_text_new ();
+  col = gtk_tree_view_column_new_with_attributes (_("Reminder"), renderer, "text", COL_NAME, NULL);
+  gtk_tree_view_append_column (GTK_TREE_VIEW (tree), col);
+  renderer = gtk_cell_renderer_text_new ();
+  col = gtk_tree_view_column_new_with_attributes (_("Time"), renderer, "text", COL_TIME, NULL);
+  gtk_tree_view_append_column (GTK_TREE_VIEW (tree), col);
+  renderer = gtk_cell_renderer_text_new ();
+  col = gtk_tree_view_column_new_with_attributes (_("Command"), renderer, "text", COL_COMMAND, NULL);
+  gtk_tree_view_append_column (GTK_TREE_VIEW (tree), col);
+  gtk_container_add (GTK_CONTAINER (sw), tree);
+
+  sel = gtk_tree_view_get_selection (GTK_TREE_VIEW (tree));
+  g_signal_connect (sel, "changed", G_CALLBACK (on_selection_changed), td);
+
+  buttonbox = gtk_button_box_new (GTK_ORIENTATION_VERTICAL);
+  gtk_button_box_set_layout (GTK_BUTTON_BOX (buttonbox), GTK_BUTTONBOX_START);
+  gtk_box_set_spacing (GTK_BOX (buttonbox), 6);
+  gtk_box_pack_start (GTK_BOX (hbox), buttonbox, FALSE, FALSE, 0);
+
+  button = gtk_button_new_with_label (_("Add"));
+  g_signal_connect (button, "clicked", G_CALLBACK (on_add_clicked), td);
+  gtk_box_pack_start (GTK_BOX (buttonbox), button, FALSE, FALSE, 0);
+  button = gtk_button_new_with_label (_("Edit"));
+  g_signal_connect (button, "clicked", G_CALLBACK (on_edit_clicked), td);
+  gtk_box_pack_start (GTK_BOX (buttonbox), button, FALSE, FALSE, 0);
+  button = gtk_button_new_with_label (_("Remove"));
+  g_signal_connect (button, "clicked", G_CALLBACK (on_remove_clicked), td);
+  gtk_box_pack_start (GTK_BOX (buttonbox), button, FALSE, FALSE, 0);
+  button = gtk_button_new_with_label (_("Start/Stop"));
+  g_signal_connect (button, "clicked", G_CALLBACK (on_start_stop_clicked), td);
+  gtk_box_pack_start (GTK_BOX (buttonbox), button, FALSE, FALSE, 0);
+
+  sep = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
+  gtk_box_pack_start (GTK_BOX (vbox), sep, FALSE, FALSE, 0);
+
+  /* Global options */
+  cb = gtk_check_button_new_with_label (_("Don't show a dialog if a command is set"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (cb),
+      chronoguard_alarm_engine_get_nowin_if_command (engine));
+  g_signal_connect (cb, "toggled", G_CALLBACK (on_nowin_toggled), engine);
+  gtk_box_pack_start (GTK_BOX (vbox), cb, FALSE, FALSE, 0);
+
+  cb = gtk_check_button_new_with_label (_("Use a default command"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (cb),
+      chronoguard_alarm_engine_get_use_global_command (engine));
+  g_signal_connect (cb, "toggled", G_CALLBACK (on_useglobal_toggled), engine);
+  gtk_box_pack_start (GTK_BOX (vbox), cb, FALSE, FALSE, 0);
+
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_margin_start (hbox, 24);
+  label = gtk_label_new (_("Default command:"));
+  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 0);
+  {
+    GtkWidget *entry = gtk_entry_new ();
+    gtk_entry_set_text (GTK_ENTRY (entry), chronoguard_alarm_engine_get_global_command (engine));
+    g_signal_connect (entry, "changed", G_CALLBACK (on_globalcmd_changed), engine);
+    gtk_box_pack_start (GTK_BOX (hbox), entry, TRUE, TRUE, 0);
+  }
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+
+  cb = gtk_check_button_new_with_label (_("Repeat the alarm command"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (cb),
+      chronoguard_alarm_engine_get_repeat_command (engine));
+  g_signal_connect (cb, "toggled", G_CALLBACK (on_repeat_toggled), engine);
+  gtk_box_pack_start (GTK_BOX (vbox), cb, FALSE, FALSE, 0);
+
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_margin_start (hbox, 24);
+  label = gtk_label_new (_("Repetitions:"));
+  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 0);
+  {
+    GtkWidget *spin = gtk_spin_button_new_with_range (1, 50, 1);
+    gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin),
+        chronoguard_alarm_engine_get_repetitions (engine));
+    g_signal_connect (spin, "value-changed", G_CALLBACK (on_spin_repetitions_changed), engine);
+    gtk_box_pack_start (GTK_BOX (hbox), spin, FALSE, FALSE, 0);
+  }
+  label = gtk_label_new (_("Interval (sec):"));
+  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 0);
+  {
+    GtkWidget *spin = gtk_spin_button_new_with_range (1, 600, 1);
+    gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin),
+        chronoguard_alarm_engine_get_repeat_interval (engine));
+    g_signal_connect (spin, "value-changed", G_CALLBACK (on_spin_interval_changed), engine);
+    gtk_box_pack_start (GTK_BOX (hbox), spin, FALSE, FALSE, 0);
+  }
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+
+  refresh_alarm_store (td);
+  return vbox;
+}
