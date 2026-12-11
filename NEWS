@@ -1,7 +1,25 @@
 2.0.1 (2026-12-11)
 =====
-Clearer repeat switch in the reminder dialog.
+Reminders that fire when they say they will, and a repeat switch that reads the
+same in every mode.
 
+A time-of-day reminder set for the current minute was pushed a whole day ahead.
+The arming code compared the target against the clock with second precision, so
+17:18 set at 17:18:21 counted as "already past" and became 23:59:39 -- the
+reminder sat at "one day away" and never fired. Whether the target belongs to
+tomorrow is now decided by comparing whole minutes, and the automatic re-arm
+that follows a firing is a separate entry point so it still waits for tomorrow
+instead of firing once per second.
+
+- A reminder with a command no longer suppresses its notification window. The
+  window was an "else if" of the command branch, so "workbuddy" ran silently and
+  the reminder looked like it had done nothing at all. "Don't show a dialog if a
+  command is set" is now the only switch that hides it, which is what the option
+  always claimed to be.
+- The panel label switches to h:mm:ss for anything of an hour or more. A 24 hour
+  reminder used to read "1439:39" because the formatter only counts minutes
+  unless hours are explicitly enabled; short countdowns keep their compact
+  "26:09" form.
 - The repeat checkbox now reads "Repeat" in every trigger mode, followed by a
   dim hint that spells out what repeating means there ("every day at 14:00"
   for a time-of-day reminder, "after it finishes" for a countdown). Before,
@@ -10,7 +28,7 @@ Clearer repeat switch in the reminder dialog.
   different features depending on the mode; the time-of-day hint also tracks
   the hour and minute spin buttons as they change. The interval mode still
   hides the row, since a fixed interval repeats by itself.
-- Both new strings are translated for Simplified Chinese.
+- All new strings are translated for Simplified Chinese.
 
 2.0.0 (2026-12-11)
 =====

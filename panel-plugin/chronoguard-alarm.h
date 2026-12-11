@@ -137,6 +137,14 @@ void                    chronoguard_alarm_engine_clear     (ChronoGuardAlarmEngi
 /* Start/stop/pause a single alarm */
 void                    chronoguard_alarm_engine_start_alarm  (ChronoGuardAlarmEngine *engine,
                                                                ChronoGuardAlarm *alarm);
+/* Same as start_alarm(), but the caller decides whether a time-of-day target
+ * inside the current minute may fire immediately. The automatic re-arm after a
+ * firing passes FALSE, so it waits for tomorrow instead of firing again on the
+ * next tick. */
+void                    chronoguard_alarm_engine_start_alarm_full
+                                                              (ChronoGuardAlarmEngine *engine,
+                                                               ChronoGuardAlarm *alarm,
+                                                               gboolean          allow_now);
 void                    chronoguard_alarm_engine_stop_alarm   (ChronoGuardAlarmEngine *engine,
                                                                ChronoGuardAlarm *alarm);
 void                    chronoguard_alarm_engine_restart_alarm(ChronoGuardAlarmEngine *engine,
