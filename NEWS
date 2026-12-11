@@ -3,18 +3,20 @@
 Major UI redesign and timed reminders:
 
 - Properties dialog is now a 4-tab notebook: Display, Eye protection,
-  Timed reminders and Screen saver (placeholder for future planning).
+  Timed reminders and Miscellaneous (break action / image / fade-in).
 - Added a full timed-reminder (alarm) engine derived from xfce4-timer-plugin:
   multiple named reminders, countdown or time-of-day (24h/UTC), command to
   run, auto-start on panel load, chained next alarm, and repeating commands
   with configurable count/interval. Reminders persist in the plugin rc file.
-- Panel now shows an eye icon + countdown of the nearest active reminder,
-  toggleable from the Display tab.
-- Added a global interface language switch (follow system / English /
-  Simplified Chinese) that switches the dialog, tooltips and notifications
-  via LANGUAGE + setlocale. Break-window language remains independent.
+- Panel now shows a gray coffee cup (break) + reminder icon + countdown of
+  the nearest active reminder, toggleable from the Display tab.
+- Added one global language switch (follow system / English / Simplified
+  Chinese) in the Display tab. It controls the dialog, right-click menu,
+  panel labels, notifications and the break window; LANGUAGE + setlocale are
+  both updated and the open dialog is rebuilt on the same tab.
 - Added "Add reminder..." to the panel right-click menu.
-- Completed zh_CN translations for all new strings.
+- Rebuilt the zh_CN catalog from the current POT so every user-visible string
+  has a Simplified Chinese translation.
 
 1.0.0 (2026-12-11)
 =====
