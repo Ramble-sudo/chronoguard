@@ -7,3 +7,8 @@ install_data(
   'scalable' / 'chronoguard.svg',
   install_dir: get_option('prefix') / get_option('datadir') / 'icons' / 'hicolor' / 'scalable' / 'apps',
 )
+
+install_data(
+  'scalable' / 'chronoguard-break.svg',
+  install_dir: get_option('prefix') / get_option('datadir') / 'icons' / 'hicolor' / 'scalable' / 'apps',
+)

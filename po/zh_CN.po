@@ -522,5 +522,3 @@ msgid "stopped"
 msgstr "已停止"
 
 
-msgid "Rmdr --"
-msgstr "提醒 --"
