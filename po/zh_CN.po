@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: chronoguard 2.0.1\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-11 17:00+0800\n"
+"POT-Creation-Date: 2026-12-11 17:21+0800\n"
 "PO-Revision-Date: 2026-12-11 13:20+0800\n"
 "Last-Translator: Ramble-sudo\n"
 "Language-Team: Chinese (China)\n"
@@ -25,7 +25,7 @@ msgstr "提醒「%s」的时间到了。"
 msgid "ChronoGuard reminder"
 msgstr "ChronoGuard 提醒"
 
-#: panel-plugin/chronoguard-alarm.c:580 panel-plugin/chronoguard.c:1027
+#: panel-plugin/chronoguard-alarm.c:580 panel-plugin/chronoguard.c:1055
 msgid "_Close"
 msgstr "关闭(_C)"
 
@@ -33,10 +33,10 @@ msgstr "关闭(_C)"
 msgid "_Restart timer"
 msgstr "重启计时器(_R)"
 
-#: panel-plugin/chronoguard-alarm.c:1023
-#: panel-plugin/chronoguard-alarm-ui.c:416
-#: panel-plugin/chronoguard-alarm-ui.c:753
-#: panel-plugin/chronoguard-alarm-ui.c:1052
+#: panel-plugin/chronoguard-alarm.c:1055
+#: panel-plugin/chronoguard-alarm-ui.c:417
+#: panel-plugin/chronoguard-alarm-ui.c:754
+#: panel-plugin/chronoguard-alarm-ui.c:1053
 msgid "Reminder"
 msgstr "提醒"
 
@@ -48,7 +48,7 @@ msgstr "运行中"
 #. green
 #. Update tooltips
 #: panel-plugin/chronoguard-alarm-ui.c:88
-#: panel-plugin/chronoguard-alarm-ui.c:134 panel-plugin/chronoguard.c:875
+#: panel-plugin/chronoguard-alarm-ui.c:134 panel-plugin/chronoguard.c:903
 msgid "Paused"
 msgstr "已暂停"
 
@@ -85,32 +85,32 @@ msgid "One-shot"
 msgstr "一次性"
 
 #: panel-plugin/chronoguard-alarm-ui.c:172
-#: panel-plugin/chronoguard-alarm-ui.c:467
+#: panel-plugin/chronoguard-alarm-ui.c:468
 msgid "minutes"
 msgstr "分钟"
 
 #: panel-plugin/chronoguard-alarm-ui.c:173
-#: panel-plugin/chronoguard-alarm-ui.c:468
+#: panel-plugin/chronoguard-alarm-ui.c:469
 msgid "hours"
 msgstr "小时"
 
 #: panel-plugin/chronoguard-alarm-ui.c:174
-#: panel-plugin/chronoguard-alarm-ui.c:469
+#: panel-plugin/chronoguard-alarm-ui.c:470
 msgid "days"
 msgstr "天"
 
 #: panel-plugin/chronoguard-alarm-ui.c:175
-#: panel-plugin/chronoguard-alarm-ui.c:470
+#: panel-plugin/chronoguard-alarm-ui.c:471
 msgid "weeks"
 msgstr "周"
 
 #: panel-plugin/chronoguard-alarm-ui.c:176
-#: panel-plugin/chronoguard-alarm-ui.c:471
+#: panel-plugin/chronoguard-alarm-ui.c:472
 msgid "months"
 msgstr "个月"
 
 #: panel-plugin/chronoguard-alarm-ui.c:178
-#: panel-plugin/chronoguard-alarm-ui.c:472
+#: panel-plugin/chronoguard-alarm-ui.c:473
 msgid "years"
 msgstr "年"
 
@@ -170,423 +170,423 @@ msgstr "固定间隔本身即重复"
 msgid "after it finishes"
 msgstr "结束后再次开始"
 
-#: panel-plugin/chronoguard-alarm-ui.c:395
+#: panel-plugin/chronoguard-alarm-ui.c:396
 msgid "Edit reminder"
 msgstr "编辑提醒"
 
-#: panel-plugin/chronoguard-alarm-ui.c:395
+#: panel-plugin/chronoguard-alarm-ui.c:396
 msgid "Add new reminder"
 msgstr "添加新提醒"
 
-#: panel-plugin/chronoguard-alarm-ui.c:397
+#: panel-plugin/chronoguard-alarm-ui.c:398
 msgid "_Cancel"
 msgstr "取消(_C)"
 
-#: panel-plugin/chronoguard-alarm-ui.c:398
+#: panel-plugin/chronoguard-alarm-ui.c:399
 msgid "_Apply"
 msgstr "应用(_A)"
 
-#: panel-plugin/chronoguard-alarm-ui.c:398
+#: panel-plugin/chronoguard-alarm-ui.c:399
 msgid "_Add"
 msgstr "添加(_A)"
 
-#: panel-plugin/chronoguard-alarm-ui.c:410
+#: panel-plugin/chronoguard-alarm-ui.c:411
 msgid "Name:"
 msgstr "名称："
 
-#: panel-plugin/chronoguard-alarm-ui.c:421
+#: panel-plugin/chronoguard-alarm-ui.c:422
 msgid "Countdown time (h:m:s)"
 msgstr "倒计时时长（时:分:秒）"
 
-#: panel-plugin/chronoguard-alarm-ui.c:431
+#: panel-plugin/chronoguard-alarm-ui.c:432
 msgid "h"
 msgstr "时"
 
-#: panel-plugin/chronoguard-alarm-ui.c:433
+#: panel-plugin/chronoguard-alarm-ui.c:434
 msgid "m"
 msgstr "分"
 
-#: panel-plugin/chronoguard-alarm-ui.c:435
+#: panel-plugin/chronoguard-alarm-ui.c:436
 msgid "s"
 msgstr "秒"
 
-#: panel-plugin/chronoguard-alarm-ui.c:440
+#: panel-plugin/chronoguard-alarm-ui.c:441
 msgid "Alarm at time of day (24h)"
 msgstr "在指定时刻提醒（24 小时制）"
 
-#: panel-plugin/chronoguard-alarm-ui.c:448
+#: panel-plugin/chronoguard-alarm-ui.c:449
 msgid "UTC"
 msgstr "UTC"
 
-#: panel-plugin/chronoguard-alarm-ui.c:457
+#: panel-plugin/chronoguard-alarm-ui.c:458
 msgid "Repeat on a fixed interval"
 msgstr "按固定间隔重复"
 
-#: panel-plugin/chronoguard-alarm-ui.c:463
+#: panel-plugin/chronoguard-alarm-ui.c:464
 msgid "Every"
 msgstr "每"
 
-#: panel-plugin/chronoguard-alarm-ui.c:546
+#: panel-plugin/chronoguard-alarm-ui.c:547
 msgid "Command:"
 msgstr "命令："
 
-#: panel-plugin/chronoguard-alarm-ui.c:552
+#: panel-plugin/chronoguard-alarm-ui.c:553
 msgid "Optional, e.g. notify-send 'Break time'"
 msgstr "可选，例如 notify-send \"该休息了\""
 
-#: panel-plugin/chronoguard-alarm-ui.c:560
+#: panel-plugin/chronoguard-alarm-ui.c:561
 msgid "Note:"
 msgstr "备注："
 
-#: panel-plugin/chronoguard-alarm-ui.c:572
+#: panel-plugin/chronoguard-alarm-ui.c:573
 msgid "Notification text:"
 msgstr "通知内容："
 
-#: panel-plugin/chronoguard-alarm-ui.c:578
+#: panel-plugin/chronoguard-alarm-ui.c:579
 msgid "Optional; empty = default message"
 msgstr "可选；留空则使用默认文案"
 
-#: panel-plugin/chronoguard-alarm-ui.c:588
+#: panel-plugin/chronoguard-alarm-ui.c:589
 msgid "Repeat"
 msgstr "重复"
 
 #. Auto start
-#: panel-plugin/chronoguard-alarm-ui.c:620
+#: panel-plugin/chronoguard-alarm-ui.c:621
 msgid "Start automatically when panel loads"
 msgstr "面板加载时自动启动"
 
-#: panel-plugin/chronoguard-alarm-ui.c:629
+#: panel-plugin/chronoguard-alarm-ui.c:630
 msgid "Then start:"
 msgstr "随后启动："
 
-#: panel-plugin/chronoguard-alarm-ui.c:1046
+#: panel-plugin/chronoguard-alarm-ui.c:1047
 msgid "Status"
 msgstr "状态"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1055
+#: panel-plugin/chronoguard-alarm-ui.c:1056
 msgid "Time"
 msgstr "时间"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1058
+#: panel-plugin/chronoguard-alarm-ui.c:1059
 msgid "Type"
 msgstr "类型"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1061
+#: panel-plugin/chronoguard-alarm-ui.c:1062
 msgid "Command"
 msgstr "命令"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1073
+#: panel-plugin/chronoguard-alarm-ui.c:1074
 msgid "Add"
 msgstr "添加"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1076
+#: panel-plugin/chronoguard-alarm-ui.c:1077
 msgid "Edit"
 msgstr "编辑"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1079
+#: panel-plugin/chronoguard-alarm-ui.c:1080
 msgid "Remove"
 msgstr "删除"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1082
+#: panel-plugin/chronoguard-alarm-ui.c:1083
 msgid "Start/Stop"
 msgstr "启动/停止"
 
 #. Global options
-#: panel-plugin/chronoguard-alarm-ui.c:1090
+#: panel-plugin/chronoguard-alarm-ui.c:1091
 msgid "Don't show a dialog if a command is set"
 msgstr "设置了命令时不显示对话框"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1096
+#: panel-plugin/chronoguard-alarm-ui.c:1097
 msgid "Use a default command"
 msgstr "使用默认命令"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1104
+#: panel-plugin/chronoguard-alarm-ui.c:1105
 msgid "Default command:"
 msgstr "默认命令："
 
-#: panel-plugin/chronoguard-alarm-ui.c:1114
+#: panel-plugin/chronoguard-alarm-ui.c:1115
 msgid "Repeat the alarm command"
 msgstr "重复执行提醒命令"
 
-#: panel-plugin/chronoguard-alarm-ui.c:1122
+#: panel-plugin/chronoguard-alarm-ui.c:1123
 msgid "Repetitions:"
 msgstr "重复次数："
 
-#: panel-plugin/chronoguard-alarm-ui.c:1131
+#: panel-plugin/chronoguard-alarm-ui.c:1132
 msgid "Interval (sec):"
 msgstr "间隔（秒）："
 
 #. Create label for displaying the remaining time until the next break
-#: panel-plugin/chronoguard.c:618 panel-plugin/chronoguard.c:1905
+#: panel-plugin/chronoguard.c:646 panel-plugin/chronoguard.c:1933
 msgid "Inactive"
 msgstr "未激活"
 
-#: panel-plugin/chronoguard.c:721 panel-plugin/chronoguard.c:1892
+#: panel-plugin/chronoguard.c:749 panel-plugin/chronoguard.c:1920
 msgid "Add reminder..."
 msgstr "添加提醒..."
 
-#: panel-plugin/chronoguard.c:728 panel-plugin/chronoguard.c:1895
+#: panel-plugin/chronoguard.c:756 panel-plugin/chronoguard.c:1923
 msgid "Take a break"
 msgstr "休息一下"
 
-#: panel-plugin/chronoguard.c:737 panel-plugin/chronoguard.c:1898
+#: panel-plugin/chronoguard.c:765 panel-plugin/chronoguard.c:1926
 msgid "Reset timer"
 msgstr "重置计时器"
 
-#: panel-plugin/chronoguard.c:746 panel-plugin/chronoguard.c:1901
+#: panel-plugin/chronoguard.c:774 panel-plugin/chronoguard.c:1929
 msgid "Enabled"
 msgstr "已启用"
 
-#: panel-plugin/chronoguard.c:961
+#: panel-plugin/chronoguard.c:989
 msgid ""
 "Xfce Panel plugin for taking a break from computer work every now and then."
 msgstr "偶尔提醒您离开计算机工作、休息一下的 Xfce 面板插件。"
 
-#: panel-plugin/chronoguard.c:966
+#: panel-plugin/chronoguard.c:994
 msgid "translator-credits"
 msgstr "ChronoGuard 中文翻译：Ramble-sudo"
 
 #. Create properties dialog
-#: panel-plugin/chronoguard.c:1025 panel-plugin/chronoguard.c:2528
+#: panel-plugin/chronoguard.c:1053 panel-plugin/chronoguard.c:2556
 msgid "ChronoGuard"
 msgstr "ChronoGuard"
 
-#: panel-plugin/chronoguard.c:1050
+#: panel-plugin/chronoguard.c:1078
 msgid "Display"
 msgstr "显示"
 
 #. Appearance frame
-#: panel-plugin/chronoguard.c:1054
+#: panel-plugin/chronoguard.c:1082
 msgid "Appearance"
 msgstr "外观"
 
-#: panel-plugin/chronoguard.c:1063
+#: panel-plugin/chronoguard.c:1091
 msgid "Note: Icon and time cannot be hidden simultaneously."
 msgstr "注意：图标和时间不能同时隐藏。"
 
-#: panel-plugin/chronoguard.c:1068
+#: panel-plugin/chronoguard.c:1096
 msgid "Display icon"
 msgstr "显示图标"
 
-#: panel-plugin/chronoguard.c:1074
+#: panel-plugin/chronoguard.c:1102
 msgid "Display remaining time in the panel"
 msgstr "在面板上显示剩余时间"
 
-#: panel-plugin/chronoguard.c:1080
+#: panel-plugin/chronoguard.c:1108
 msgid "Display hours"
 msgstr "显示小时"
 
-#: panel-plugin/chronoguard.c:1086
+#: panel-plugin/chronoguard.c:1114
 msgid "Display seconds"
 msgstr "显示秒数"
 
 #. Global language frame
-#: panel-plugin/chronoguard.c:1097
+#: panel-plugin/chronoguard.c:1125
 msgid "Language"
 msgstr "语言"
 
-#: panel-plugin/chronoguard.c:1108
+#: panel-plugin/chronoguard.c:1136
 msgid "Interface language:"
 msgstr "界面语言："
 
-#: panel-plugin/chronoguard.c:1113 panel-plugin/chronoguard.c:1129
+#: panel-plugin/chronoguard.c:1141 panel-plugin/chronoguard.c:1157
 msgid "Follow system language"
 msgstr "跟随系统语言"
 
-#: panel-plugin/chronoguard.c:1114 panel-plugin/chronoguard.c:1130
+#: panel-plugin/chronoguard.c:1142 panel-plugin/chronoguard.c:1158
 msgid "English"
 msgstr "英语"
 
-#: panel-plugin/chronoguard.c:1115 panel-plugin/chronoguard.c:1131
+#: panel-plugin/chronoguard.c:1143 panel-plugin/chronoguard.c:1159
 msgid "Simplified Chinese"
 msgstr "简体中文"
 
 #. The break window has its own language: it is shown on top of everything
 #. * during a break, so it may need a different language than the UI.
-#: panel-plugin/chronoguard.c:1124
+#: panel-plugin/chronoguard.c:1152
 msgid "Break window language:"
 msgstr "休息窗口语言："
 
 #. Panel time display: one switch per group. Checked = countdown,
 #. unchecked = the clock time at which the event happens.
-#: panel-plugin/chronoguard.c:1147
+#: panel-plugin/chronoguard.c:1175
 msgid "Panel time display"
 msgstr "面板时间显示"
 
-#: panel-plugin/chronoguard.c:1157
+#: panel-plugin/chronoguard.c:1185
 msgid "Show the break time as a countdown"
 msgstr "休息时间显示为倒计时"
 
-#: panel-plugin/chronoguard.c:1166
+#: panel-plugin/chronoguard.c:1194
 msgid "Show the reminder time as a countdown"
 msgstr "提醒时间显示为倒计时"
 
-#: panel-plugin/chronoguard.c:1175
+#: panel-plugin/chronoguard.c:1203
 msgid "Show the next reminder in the panel"
 msgstr "在面板上显示下一个提醒"
 
-#: panel-plugin/chronoguard.c:1186
+#: panel-plugin/chronoguard.c:1214
 msgid "Eye protection"
 msgstr "眼睛保护"
 
 #. --- Time settings ---
-#: panel-plugin/chronoguard.c:1190
+#: panel-plugin/chronoguard.c:1218
 msgid "Time settings"
 msgstr "时间设置"
 
-#: panel-plugin/chronoguard.c:1201
+#: panel-plugin/chronoguard.c:1229
 msgid "Minutes"
 msgstr "分钟"
 
-#: panel-plugin/chronoguard.c:1205
+#: panel-plugin/chronoguard.c:1233
 msgid "Seconds"
 msgstr "秒"
 
-#: panel-plugin/chronoguard.c:1210
+#: panel-plugin/chronoguard.c:1238
 msgid "Time between breaks:"
 msgstr "两次休息之间的时间："
 
-#: panel-plugin/chronoguard.c:1227
+#: panel-plugin/chronoguard.c:1255
 msgid "Break length:"
 msgstr "休息时长："
 
-#: panel-plugin/chronoguard.c:1244
+#: panel-plugin/chronoguard.c:1272
 msgid "Postpone length:"
 msgstr "推迟时长："
 
 #. --- Behaviour ---
-#: panel-plugin/chronoguard.c:1262
+#: panel-plugin/chronoguard.c:1290
 msgid "Behaviour"
 msgstr "行为"
 
-#: panel-plugin/chronoguard.c:1271
+#: panel-plugin/chronoguard.c:1299
 msgid "Allow postpone"
 msgstr "允许推迟"
 
-#: panel-plugin/chronoguard.c:1277
+#: panel-plugin/chronoguard.c:1305
 msgid "Allow cancel break"
 msgstr "允许取消休息"
 
-#: panel-plugin/chronoguard.c:1283
+#: panel-plugin/chronoguard.c:1311
 msgid "Resume automatically"
 msgstr "自动恢复"
 
-#: panel-plugin/chronoguard.c:1289
+#: panel-plugin/chronoguard.c:1317
 msgid "Strict mode (no postpone or skip)"
 msgstr "严格模式（不允许推迟或跳过）"
 
 #. --- Smart breaks (eye-protection logic) ---
-#: panel-plugin/chronoguard.c:1296
+#: panel-plugin/chronoguard.c:1324
 msgid "Smart breaks"
 msgstr "智能休息"
 
-#: panel-plugin/chronoguard.c:1307
+#: panel-plugin/chronoguard.c:1335
 msgid "Pause timer when idle"
 msgstr "空闲时暂停计时"
 
-#: panel-plugin/chronoguard.c:1314
+#: panel-plugin/chronoguard.c:1342
 msgid "Idle threshold (minutes):"
 msgstr "空闲判定阈值（分钟）："
 
-#: panel-plugin/chronoguard.c:1325
+#: panel-plugin/chronoguard.c:1353
 msgid "Notice before break (seconds, 0 = off):"
 msgstr "休息前提醒（秒，0 = 关闭）："
 
-#: panel-plugin/chronoguard.c:1336
+#: panel-plugin/chronoguard.c:1364
 msgid "Skip/postpone disabled period (seconds):"
 msgstr "跳过/推迟禁用期（秒）："
 
-#: panel-plugin/chronoguard.c:1346
+#: panel-plugin/chronoguard.c:1374
 msgid "Show a random message during breaks"
 msgstr "休息期间显示随机提示语"
 
-#: panel-plugin/chronoguard.c:1352
+#: panel-plugin/chronoguard.c:1380
 msgid "Persist the internal state"
 msgstr "持久化内部状态"
 
-#: panel-plugin/chronoguard.c:1358
+#: panel-plugin/chronoguard.c:1386
 msgid "Cancel window (seconds, 0 = whole break):"
 msgstr "取消窗口（秒，0 = 整个休息期）："
 
-#: panel-plugin/chronoguard.c:1368
+#: panel-plugin/chronoguard.c:1396
 msgid "Postpone window (seconds, 0 = whole break):"
 msgstr "推迟窗口（秒，0 = 整个休息期）："
 
-#: panel-plugin/chronoguard.c:1382
+#: panel-plugin/chronoguard.c:1410
 msgid "If still idle when the break ends, start the screensaver"
 msgstr "休息结束时若仍空闲，启动屏保"
 
-#: panel-plugin/chronoguard.c:1392
+#: panel-plugin/chronoguard.c:1420
 msgid "Count as idle after (seconds):"
 msgstr "判定为空闲的时长（秒）："
 
-#: panel-plugin/chronoguard.c:1417
+#: panel-plugin/chronoguard.c:1445
 msgid "Timed reminders"
 msgstr "定时提醒"
 
-#: panel-plugin/chronoguard.c:1425
+#: panel-plugin/chronoguard.c:1453
 msgid "Miscellaneous"
 msgstr "杂项"
 
-#: panel-plugin/chronoguard.c:1428
+#: panel-plugin/chronoguard.c:1456
 msgid "Break action"
 msgstr "休息动作"
 
-#: panel-plugin/chronoguard.c:1439
+#: panel-plugin/chronoguard.c:1467
 msgid "During break:"
 msgstr "休息期间："
 
-#: panel-plugin/chronoguard.c:1444
+#: panel-plugin/chronoguard.c:1472
 msgid "Lock screen window"
 msgstr "锁屏窗口"
 
-#: panel-plugin/chronoguard.c:1445
+#: panel-plugin/chronoguard.c:1473
 msgid "Start screensaver"
 msgstr "启动屏幕保护程序"
 
-#: panel-plugin/chronoguard.c:1446
+#: panel-plugin/chronoguard.c:1474
 msgid "Show an image"
 msgstr "显示图片"
 
-#: panel-plugin/chronoguard.c:1453
+#: panel-plugin/chronoguard.c:1481
 msgid "Image file:"
 msgstr "图片文件："
 
-#: panel-plugin/chronoguard.c:1457
+#: panel-plugin/chronoguard.c:1485
 msgid "Select break image"
 msgstr "选择休息图片"
 
-#: panel-plugin/chronoguard.c:1467
+#: panel-plugin/chronoguard.c:1495
 msgid "Fade in when breaks start"
 msgstr "休息开始时淡入"
 
-#: panel-plugin/chronoguard.c:1473
+#: panel-plugin/chronoguard.c:1501
 msgid "Fade in duration (milliseconds):"
 msgstr "淡入时长（毫秒）："
 
-#: panel-plugin/chronoguard.c:2310
+#: panel-plugin/chronoguard.c:2338
 msgid "Paused (idle)"
 msgstr "已暂停（空闲）"
 
-#: panel-plugin/chronoguard.c:2529
+#: panel-plugin/chronoguard.c:2557
 msgid "A break is about to start. Please save your work."
 msgstr "即将开始休息，请保存您的工作。"
 
-#: panel-plugin/chronoguard.c:2545
+#: panel-plugin/chronoguard.c:2573
 msgid "Cancel this break"
 msgstr "取消本次休息"
 
-#: panel-plugin/chronoguard.c:2556
+#: panel-plugin/chronoguard.c:2584
 #, c-format
 msgid "Postpone (%s)"
 msgstr "推迟（%s）"
 
 #. "Start now": always available, even in strict mode
-#: panel-plugin/chronoguard.c:2566
+#: panel-plugin/chronoguard.c:2594
 msgid "Start break now"
 msgstr "立即开始休息"
 
-#: panel-plugin/chronoguard.c:2814
+#: panel-plugin/chronoguard.c:2842
 msgid "Failed to lock screen"
 msgstr "无法锁定屏幕"
 

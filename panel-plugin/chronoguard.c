@@ -427,6 +427,38 @@ time_out_label_set_text_if_changed (GtkWidget  *label,
     gtk_label_set_text (GTK_LABEL (label), text);
 }
 
+/* Format a remaining time for the narrow panel label. The shared formatter
+ * below falls back to "minutes:seconds" unless hours are explicitly enabled,
+ * which turns a 24 hour reminder into "1439:39" -- arithmetically correct but
+ * unreadable. Anything of an hour or more therefore switches to h:mm:ss on its
+ * own, so the panel never shows a four-digit minute count. */
+static gchar *
+time_out_format_panel_remaining (gint     seconds_remaining,
+                                 gboolean display_seconds)
+{
+  gint hours, minutes, secs;
+
+  if (seconds_remaining < 0)
+    seconds_remaining = 0;
+
+  if (seconds_remaining >= 3600)
+    {
+      hours = seconds_remaining / 3600;
+      minutes = (seconds_remaining % 3600) / 60;
+      secs = seconds_remaining % 60;
+      if (display_seconds)
+        return g_strdup_printf ("%02d:%02d:%02d", hours, minutes, secs);
+      return g_strdup_printf ("%02d:%02d", hours, minutes);
+    }
+
+  {
+    GString *s = time_out_countdown_seconds_to_string (seconds_remaining,
+                                                       display_seconds,
+                                                       TRUE, TRUE);
+    return g_string_free (s, FALSE);
+  }
+}
+
 /* Write the break group's label for a given remaining time, honouring the
  * user's choice between a countdown and the clock time of the break. */
 static void
@@ -438,12 +470,10 @@ time_out_update_panel_time_label (TimeOutPlugin *time_out,
 
   if (time_out->break_countdown_mode)
     {
-      GString *short_time_string = time_out_countdown_seconds_to_string (
-          seconds_remaining, time_out->display_seconds,
-          time_out->display_hours, TRUE);
-      time_out_label_set_text_if_changed (time_out->time_label,
-                                          short_time_string->str);
-      g_string_free (short_time_string, TRUE);
+      gchar *text = time_out_format_panel_remaining (seconds_remaining,
+                                                     time_out->display_seconds);
+      time_out_label_set_text_if_changed (time_out->time_label, text);
+      g_free (text);
     }
   else
     {
@@ -490,12 +520,10 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
     }
 
   {
-    GString *s = time_out_countdown_seconds_to_string (remaining,
-                                                        time_out->display_seconds,
-                                                        time_out->display_hours,
-                                                        TRUE);
-    time_out_label_set_text_if_changed (time_out->reminder_label, s->str);
-    g_string_free (s, TRUE);
+    gchar *text = time_out_format_panel_remaining (remaining,
+                                                   time_out->display_seconds);
+    time_out_label_set_text_if_changed (time_out->reminder_label, text);
+    g_free (text);
   }
 }
 

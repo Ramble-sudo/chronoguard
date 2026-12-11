@@ -712,6 +712,48 @@ interval_seconds_until_next (ChronoGuardAlarm *alarm)
 void
 chronoguard_alarm_engine_start_alarm (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
 {
+  chronoguard_alarm_engine_start_alarm_full (engine, alarm, TRUE);
+}
+
+static gint
+alarm_time_of_day_seconds (ChronoGuardAlarm *alarm, gboolean allow_now)
+{
+  GDateTime *now;
+  gint       cur_h, cur_m, cur_s, cur_minute, period;
+
+  now = alarm->is_utc ? g_date_time_new_now_utc () : g_date_time_new_now_local ();
+  cur_h = g_date_time_get_hour (now);
+  cur_m = g_date_time_get_minute (now);
+  cur_s = g_date_time_get_second (now);
+  g_date_time_unref (now);
+
+  cur_minute = cur_h * 60 + cur_m;
+  period = alarm->time * 60 - (cur_minute * 60 + cur_s);
+
+  /* Whether the target belongs to tomorrow is decided by comparing whole
+   * minutes, not the raw second difference. A target inside the current minute
+   * differs by only the seconds already elapsed, so a raw "period <= 0" test
+   * pushed a 17:18 reminder set at 17:18:21 a full day ahead -- the reminder
+   * then sat at "23:59:39" instead of firing, which is exactly what it looked
+   * like on the panel. */
+  if (cur_minute > alarm->time)
+    period += 24 * 60 * 60;
+  else if (cur_minute == alarm->time && !allow_now)
+    /* We are re-arming right after this minute fired; aiming at the same
+     * minute again would fire once per second forever. */
+    period += 24 * 60 * 60;
+
+  return period;
+}
+
+/* Arm a reminder. allow_now is FALSE for the automatic re-arm that follows a
+ * firing: a time-of-day reminder whose target is the current minute must then
+ * point at tomorrow, or it would fire again on the very next tick. */
+void
+chronoguard_alarm_engine_start_alarm_full (ChronoGuardAlarmEngine *engine,
+                                           ChronoGuardAlarm       *alarm,
+                                           gboolean                allow_now)
+{
   gint timeout_period = 0;
 
   g_return_if_fail (engine != NULL && alarm != NULL);
@@ -726,24 +768,7 @@ chronoguard_alarm_engine_start_alarm (ChronoGuardAlarmEngine *engine, ChronoGuar
         break;
 
       case CHRONOGUARD_ALARM_TIME_OF_DAY:
-        {
-          GDateTime *now;
-          gint cur_h, cur_m, cur_s;
-
-          now = alarm->is_utc ? g_date_time_new_now_utc () : g_date_time_new_now_local ();
-          cur_h = g_date_time_get_hour (now);
-          cur_m = g_date_time_get_minute (now);
-          cur_s = g_date_time_get_second (now);
-          g_date_time_unref (now);
-          timeout_period = alarm->time * 60 - ((cur_h * 60 + cur_m) * 60 + cur_s);
-
-          /* "Now or in the past" means the next occurrence, one day later. The
-           * comparison must be <= 0, not < 0: with == 0 the 1-second fallback
-           * below would fire the alarm, restart it, compute 0 again and fire once
-           * per second forever. */
-          if (timeout_period <= 0)
-            timeout_period += 24 * 60 * 60;
-        }
+        timeout_period = alarm_time_of_day_seconds (alarm, allow_now);
         break;
 
       case CHRONOGUARD_ALARM_INTERVAL:
@@ -904,10 +929,16 @@ alarm_update_function (gpointer data)
                                                                   alarm_repeat_command, alarm);
                       }
                   }
-                else if (!engine->nowin_if_command)
-                  {
-                    alarm_fire_notification (engine, alarm);
-                  }
+
+                /* The notification is not an alternative to running the
+                 * command: it tells the user that the reminder fired and, for a
+                 * time-of-day one, which occurrence it was. It used to be an
+                 * "else if" of the command branch, so setting a command silently
+                 * suppressed the window -- the reminder appeared to do nothing
+                 * but start an application. nowin-if-command is the switch for
+                 * people who really want no window when a command is set. */
+                if (command == NULL || *command == '\0' || !engine->nowin_if_command)
+                  alarm_fire_notification (engine, alarm);
               }
 
               /* Chain to the next alarm if configured */
@@ -925,9 +956,10 @@ alarm_update_function (gpointer data)
                   /* A repeating reminder re-arms itself right away: a
                    * time-of-day one now points at tomorrow's occurrence, a
                    * repeating countdown starts over from its configured
-                   * duration. A one-shot (repeat == FALSE) simply stays
+                   * duration. allow_now is FALSE because the current minute has
+                   * just fired. A one-shot (repeat == FALSE) simply stays
                    * stopped. */
-                  chronoguard_alarm_engine_start_alarm (engine, alarm);
+                  chronoguard_alarm_engine_start_alarm_full (engine, alarm, FALSE);
                   call_again = TRUE;
                 }
             }
