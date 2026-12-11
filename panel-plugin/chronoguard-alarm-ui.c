@@ -38,7 +38,13 @@ typedef struct
   GtkWidget              *cb_utc;
 
   GtkWidget              *cb_autostart;
+  /* The repeat switch is one control across all three trigger types, so its
+   * label stays the same and only the trailing hint changes. Previously the
+   * label itself was swapped ("Restart automatically…" vs "Repeat every day…"),
+   * which made the same checkbox look like two unrelated features. */
+  GtkWidget              *repeat_box;      /* row holding checkbox + hint */
   GtkWidget              *cb_repeat;
+  GtkWidget              *lbl_repeat_hint; /* what "repeat" means here */
   GtkWidget              *combo_next;
 
   ChronoGuardAlarmEngine *engine;
@@ -299,6 +305,38 @@ dialog_selected_mode (AlarmDialogData *data)
   return CHRONOGUARD_ALARM_COUNTDOWN;
 }
 
+/* Trailing explanation shown next to the repeat checkbox. The control itself is
+ * identical in every mode; only this hint says what "repeat" means there. */
+static void
+repeat_hint_update (AlarmDialogData *data)
+{
+  gchar *text;
+
+  if (data->lbl_repeat_hint == NULL)
+    return;
+
+  switch (dialog_selected_mode (data))
+    {
+      case CHRONOGUARD_ALARM_TIME_OF_DAY:
+        text = g_strdup_printf (_("every day at %02d:%02d"),
+            gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_ah)),
+            gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (data->spin_am)));
+        break;
+
+      case CHRONOGUARD_ALARM_INTERVAL:
+        text = g_strdup (_("a fixed interval repeats by itself"));
+        break;
+
+      case CHRONOGUARD_ALARM_COUNTDOWN:
+      default:
+        text = g_strdup (_("after it finishes"));
+        break;
+    }
+
+  gtk_label_set_text (GTK_LABEL (data->lbl_repeat_hint), text);
+  g_free (text);
+}
+
 static void
 on_countdown_toggled (GtkToggleButton *button, AlarmDialogData *data)
 {
@@ -316,28 +354,32 @@ on_countdown_toggled (GtkToggleButton *button, AlarmDialogData *data)
   gtk_widget_set_sensitive (data->spin_interval, interval);
   gtk_widget_set_sensitive (data->combo_unit, interval);
 
-  /* An interval reminder is repeating by definition, so the repeat checkbox would
-   * be redundant: hide it instead of showing a greyed-out control whose "off"
-   * state would suggest it could be turned off. */
-  if (data->cb_repeat != NULL)
+  /* An interval reminder is repeating by definition, so the repeat row would be
+   * redundant: hide it entirely instead of showing a greyed-out control whose
+   * "off" state would suggest it could be turned off. */
+  if (data->repeat_box != NULL)
     {
-      gtk_widget_set_no_show_all (data->cb_repeat, interval);
-      gtk_widget_set_visible (data->cb_repeat, !interval);
-      gtk_widget_set_sensitive (data->cb_repeat, !interval);
+      gtk_widget_set_no_show_all (data->repeat_box, interval);
+      gtk_widget_set_visible (data->repeat_box, !interval);
 
       if (interval)
         gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_repeat), TRUE);
       else
-        gtk_button_set_label (GTK_BUTTON (data->cb_repeat),
-                              countdown
-                                ? _("Restart automatically after it fires")
-                                : _("Repeat every day at this time"));
+        repeat_hint_update (data);
     }
 
   (void) button;
 }
 
-/* Build the add/edit alarm dialog. */
+/* The hint quotes the configured time, so editing the hour or minute has to
+ * refresh it. */
+static void
+on_repeat_hint_needs_update (GtkSpinButton *spin, AlarmDialogData *data)
+{
+  repeat_hint_update (data);
+  (void) spin;
+}
+
 static AlarmDialogData *
 build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
                     ChronoGuardAlarm *alarm)
@@ -540,19 +582,39 @@ build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
                         chronoguard_alarm_get_message (alarm));
   gtk_box_pack_start (GTK_BOX (hbox), data->message_entry, TRUE, TRUE, 0);
 
-  /* Repeat after firing. on_countdown_toggled() already ran while this widget did
-   * not exist yet (it bails out on a NULL cb_repeat), so the sensitive state and
-   * the label have to be applied explicitly once the widget is there. */
-  data->cb_repeat = gtk_check_button_new ();
+  /* Repeat after firing. on_countdown_toggled() already ran while this row did
+   * not exist yet (it bails out on a NULL repeat_box), so the visible state and
+   * the hint have to be applied explicitly once the widgets are there. */
+  data->repeat_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  data->cb_repeat = gtk_check_button_new_with_label (_("Repeat"));
   if (is_edit)
     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_repeat),
                                   chronoguard_alarm_get_repeat (alarm));
   else
     /* A fresh countdown is a one-shot: the user asks for a repeat explicitly. */
     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_repeat), FALSE);
-  gtk_box_pack_start (GTK_BOX (vbox), data->cb_repeat, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (data->repeat_box), data->cb_repeat, FALSE, FALSE, 0);
 
-  /* Now that it exists, let the mode handler set its label and enabled state. */
+  /* Dim, secondary-coloured hint so it reads as an explanation of the checkbox
+   * rather than a second, competing label. The box spacing already separates it
+   * from the checkbox, so no extra margin is needed. */
+  data->lbl_repeat_hint = gtk_label_new (NULL);
+  gtk_label_set_xalign (GTK_LABEL (data->lbl_repeat_hint), 0);
+  {
+    GtkStyleContext *ctx = gtk_widget_get_style_context (data->lbl_repeat_hint);
+    gtk_style_context_add_class (ctx, GTK_STYLE_CLASS_DIM_LABEL);
+  }
+  gtk_box_pack_start (GTK_BOX (data->repeat_box), data->lbl_repeat_hint, FALSE, FALSE, 0);
+
+  gtk_box_pack_start (GTK_BOX (vbox), data->repeat_box, FALSE, FALSE, 0);
+
+  /* The hint quotes the alarm time, so it has to follow those spin buttons. */
+  g_signal_connect (data->spin_ah, "value-changed",
+                    G_CALLBACK (on_repeat_hint_needs_update), data);
+  g_signal_connect (data->spin_am, "value-changed",
+                    G_CALLBACK (on_repeat_hint_needs_update), data);
+
+  /* Now that the row exists, let the mode handler set its visibility and hint. */
   on_countdown_toggled (GTK_TOGGLE_BUTTON (data->rb_countdown), data);
 
   /* Auto start */

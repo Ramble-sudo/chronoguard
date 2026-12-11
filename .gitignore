@@ -11,6 +11,10 @@ builddir/
 *.orig
 *.rej
 
+# xgettext output. The template is generated at build time from POTFILES.in,
+# so it is not kept in the tree.
+po/*.pot
+
 # Editor and OS noise
 *.#*
 \#*#

@@ -1,3 +1,17 @@
+2.0.1 (2026-12-11)
+=====
+Clearer repeat switch in the reminder dialog.
+
+- The repeat checkbox now reads "Repeat" in every trigger mode, followed by a
+  dim hint that spells out what repeating means there ("every day at 14:00"
+  for a time-of-day reminder, "after it finishes" for a countdown). Before,
+  the label itself was swapped between "Repeat every day at this time" and
+  "Restart automatically after it fires", so the same control looked like two
+  different features depending on the mode; the time-of-day hint also tracks
+  the hour and minute spin buttons as they change. The interval mode still
+  hides the row, since a fixed interval repeats by itself.
+- Both new strings are translated for Simplified Chinese.
+
 2.0.0 (2026-12-11)
 =====
 Usable reminders: reliable timing, visible state, and repeating intervals.
@@ -37,9 +51,12 @@ Repeating reminders:
 
 - Repeating is now an explicit per-reminder setting instead of being implied
   by the reminder kind, so a countdown can be made to restart itself. The
-  add/edit dialog relabels the checkbox to match the kind ("Repeat every day
-  at this time" vs "Restart automatically after it fires"), and rc files
-  written by older versions keep their previous behaviour.
+  checkbox keeps the same "Repeat" label in every mode, with a dim hint after
+  it saying what repeating means there ("every day at 14:00", "after it
+  finishes"); switching the trigger type used to swap the label itself, which
+  made one control look like two unrelated features. The hint follows the
+  time spin buttons as they change. rc files written by older versions keep
+  their previous behaviour.
 - New third trigger mode: "Repeat on a fixed interval", i.e. every N minutes,
   hours, days, weeks, months or years. Minutes/hours/days/weeks align to a
   fixed grid so "every 30 minutes" fires at :00 and :30 instead of drifting
