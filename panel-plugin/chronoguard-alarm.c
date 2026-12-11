@@ -41,9 +41,18 @@ struct _ChronoGuardAlarm
   gboolean  is_utc;
   gboolean  auto_start;
 
+  /* Whether the reminder re-arms after firing. Time-of-day reminders repeat by
+   * default (same time the next day); countdowns do not, they are one-shot
+   * unless the user explicitly asks for a repeat. */
+  gboolean  repeat;
+
   gboolean  timer_on;
   gboolean  is_paused;
   gboolean  is_repeating;
+  /* Runtime only, never persisted: TRUE once the reminder has fired and stayed
+   * stopped. Lets the list say "done" for a finished one-shot instead of the
+   * ambiguous "stopped", which also describes a never-started reminder. */
+  gboolean  fired;
   gint      rem_repetitions;
 
   ChronoGuardAlarm *next_alarm;
@@ -86,6 +95,7 @@ chronoguard_alarm_new (const gchar *name)
   alarm->is_countdown = TRUE;
   alarm->is_utc = FALSE;
   alarm->auto_start = FALSE;
+  alarm->repeat = FALSE;
   alarm->next_index = -1;
   alarm->index = -1;
   alarm->engine = NULL;
@@ -192,6 +202,14 @@ void
 chronoguard_alarm_set_is_countdown (ChronoGuardAlarm *alarm, gboolean value)
 {
   g_return_if_fail (alarm != NULL);
+
+  /* Switching the kind of reminder retunes the repeat default: a time-of-day
+   * reminder naturally recurs every day, a countdown is normally one-shot.
+   * Without this an edited alarm could keep a repeat flag that contradicts
+   * its new type. */
+  if (alarm->is_countdown != value)
+    alarm->repeat = !value;
+
   alarm->is_countdown = value;
 }
 
@@ -221,6 +239,19 @@ chronoguard_alarm_set_auto_start (ChronoGuardAlarm *alarm, gboolean value)
   alarm->auto_start = value;
 }
 
+gboolean
+chronoguard_alarm_get_repeat (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->repeat : FALSE;
+}
+
+void
+chronoguard_alarm_set_repeat (ChronoGuardAlarm *alarm, gboolean value)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->repeat = value;
+}
+
 ChronoGuardAlarm *
 chronoguard_alarm_get_next_alarm (ChronoGuardAlarm *alarm)
 {
@@ -245,6 +276,12 @@ gboolean
 chronoguard_alarm_get_is_paused (ChronoGuardAlarm *alarm)
 {
   return alarm != NULL ? alarm->is_paused : FALSE;
+}
+
+gboolean
+chronoguard_alarm_get_fired (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->fired : FALSE;
 }
 
 gint
@@ -589,6 +626,7 @@ chronoguard_alarm_engine_start_alarm (ChronoGuardAlarmEngine *engine, ChronoGuar
   g_timer_start (alarm->timer);
   alarm->timer_on = TRUE;
   alarm->is_paused = FALSE;
+  alarm->fired = FALSE;
 
   if (engine->update_timeout_id == 0)
     engine->update_timeout_id = g_timeout_add (ALARM_UPDATE_INTERVAL,
@@ -709,6 +747,7 @@ alarm_update_function (gpointer data)
                   alarm->timer = NULL;
                 }
               alarm->timer_on = FALSE;
+              alarm->fired = TRUE;
 
               /* Resolve command: per-alarm first, then global */
               {
@@ -747,12 +786,13 @@ alarm_update_function (gpointer data)
                    * Without this the chain starts but never counts down. */
                   call_again = TRUE;
                 }
-              else if (!alarm->is_countdown)
+              else if (alarm->repeat)
                 {
-                  /* A time-of-day reminder is a daily event: restart it right
-                   * away so it points at tomorrow's occurrence instead of
-                   * staying stopped in the past. A chained alarm takes
-                   * precedence, which is why this is an "else if". */
+                  /* A repeating reminder re-arms itself right away: a
+                   * time-of-day one now points at tomorrow's occurrence, a
+                   * repeating countdown starts over from its configured
+                   * duration. A one-shot (repeat == FALSE) simply stays
+                   * stopped. */
                   chronoguard_alarm_engine_start_alarm (engine, alarm);
                   call_again = TRUE;
                 }
@@ -807,6 +847,7 @@ chronoguard_alarm_engine_save (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
       xfce_rc_write_bool_entry (rc, "is_countdown", alarm->is_countdown);
       xfce_rc_write_bool_entry (rc, "is_utc", alarm->is_utc);
       xfce_rc_write_bool_entry (rc, "autostart", alarm->auto_start);
+      xfce_rc_write_bool_entry (rc, "repeat", alarm->repeat);
       if (alarm->next_alarm != NULL)
         xfce_rc_write_int_entry (rc, "next", alarm->next_alarm->index);
     }
@@ -858,6 +899,16 @@ chronoguard_alarm_engine_load (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
             alarm, xfce_rc_read_bool_entry (rc, "is_utc", FALSE));
         chronoguard_alarm_set_auto_start (
             alarm, xfce_rc_read_bool_entry (rc, "autostart", FALSE));
+
+        /* "repeat" is absent in files written before the flag existed. Fall
+         * back to the old implicit behaviour: a time-of-day reminder recurred
+         * daily, a countdown did not recur at all. */
+        {
+          gboolean is_countdown = xfce_rc_read_bool_entry (rc, "is_countdown", TRUE);
+          chronoguard_alarm_set_repeat (
+              alarm, xfce_rc_read_bool_entry (rc, "repeat", !is_countdown));
+        }
+
         alarms = g_list_append (alarms, alarm);
       }
     }

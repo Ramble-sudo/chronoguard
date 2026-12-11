@@ -1,0 +1,17 @@
+# Build output
+build/
+builddir/
+*.o
+*.so
+*.a
+
+# gettext / msgmerge backups. msgmerge writes <file>~ next to the catalogue it
+# updates, and those copies must never be committed.
+*~
+*.orig
+*.rej
+
+# Editor and OS noise
+*.#*
+\#*#
+.DS_Store

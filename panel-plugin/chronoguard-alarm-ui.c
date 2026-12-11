@@ -14,6 +14,12 @@
 #include "chronoguard-alarm.h"
 #include "chronoguard-alarm-ui.h"
 
+/* Model columns of the reminder list, shared by the row builder and the cell
+ * data functions. The status column comes first so every row starts with a
+ * visible state, and the kind column makes "repeating" vs "one-shot" explicit
+ * instead of leaving it to be inferred from the time format. */
+enum { COL_STATUS = 0, COL_NAME, COL_TIME, COL_KIND, COL_COMMAND, COL_ALARM, N_COLS };
+
 typedef struct
 {
   GtkWidget              *dialog;
@@ -29,12 +35,96 @@ typedef struct
   GtkWidget              *cb_utc;
 
   GtkWidget              *cb_autostart;
+  GtkWidget              *cb_repeat;
   GtkWidget              *combo_next;
 
   ChronoGuardAlarmEngine *engine;
   ChronoGuardAlarm       *alarm;   /* non-NULL when editing */
   gint                    next_index;
 } AlarmDialogData;
+
+/* The state of a reminder, as shown at the start of every row. Enabled is the
+ * interesting case; "done" only applies to a one-shot that already fired, and
+ * is kept distinct from "off" so the user can tell a finished reminder from one
+ * that was never started. */
+typedef enum
+{
+  ALARM_STATE_OFF = 0,   /* not started (or explicitly stopped) */
+  ALARM_STATE_ON,        /* counting down */
+  ALARM_STATE_PAUSED,    /* started but the clock is held */
+  ALARM_STATE_DONE       /* one-shot that already fired */
+} AlarmState;
+
+static AlarmState
+alarm_state_of (ChronoGuardAlarm *alarm)
+{
+  if (chronoguard_alarm_get_timer_on (alarm))
+    return chronoguard_alarm_get_is_paused (alarm) ? ALARM_STATE_PAUSED : ALARM_STATE_ON;
+
+  if (chronoguard_alarm_get_fired (alarm))
+    return ALARM_STATE_DONE;
+
+  return ALARM_STATE_OFF;
+}
+
+/* Short status word plus the colour that carries the same meaning at a glance.
+ * Colour alone would fail for colour-blind users and in a monochrome theme, so
+ * the word is always present and the colour only reinforces it. */
+static const gchar *
+alarm_state_text (AlarmState state)
+{
+  switch (state)
+    {
+      case ALARM_STATE_ON:     return _("Running");
+      case ALARM_STATE_PAUSED: return _("Paused");
+      case ALARM_STATE_DONE:   return _("Done");
+      case ALARM_STATE_OFF:
+      default:                 return _("Stopped");
+    }
+}
+
+/* Whether the reminder re-arms after firing, i.e. repeating vs one-shot. */
+static gchar *
+format_alarm_kind (ChronoGuardAlarm *alarm)
+{
+  if (chronoguard_alarm_get_repeat (alarm))
+    {
+      if (!chronoguard_alarm_get_is_countdown (alarm))
+        return g_strdup (_("Every day"));
+      return g_strdup (_("Repeats"));
+    }
+
+  return g_strdup (chronoguard_alarm_get_is_countdown (alarm)
+                     ? _("One-shot") : _("Once"));
+}
+
+/* Colour the status cell according to the state word in it. Deriving the colour
+ * from the rendered text keeps a single source of truth: the row already stores
+ * the state, so there is no second column that could disagree with it. */
+static void
+status_cell_data_func (GtkTreeViewColumn *col, GtkCellRenderer *renderer,
+                       GtkTreeModel *model, GtkTreeIter *iter, gpointer data)
+{
+  gchar *text = NULL;
+
+  (void) col; (void) data;
+
+  gtk_tree_model_get (model, iter, COL_STATUS, &text, -1);
+
+  if (text != NULL)
+    {
+      if (g_strcmp0 (text, _("Running")) == 0)
+        g_object_set (renderer, "foreground", "#2e7d32", NULL);       /* green */
+      else if (g_strcmp0 (text, _("Paused")) == 0)
+        g_object_set (renderer, "foreground", "#b26a00", NULL);       /* amber */
+      else if (g_strcmp0 (text, _("Done")) == 0)
+        g_object_set (renderer, "foreground", "#6a1b9a", NULL);       /* purple */
+      else
+        g_object_set (renderer, "foreground", "#9e9e9e", NULL);       /* gray */
+
+      g_free (text);
+    }
+}
 
 /* Compact h:mm:ss / mm:ss form used for the live remaining time. */
 static gchar *
@@ -49,30 +139,38 @@ format_remaining_time (gint seconds)
   return g_strdup_printf ("%d:%02d", seconds / 60, seconds % 60);
 }
 
-/* Format the alarm time for the list view. A running alarm additionally shows
- * its live remaining time, so the countdown is visible in the dialog and not
- * only in the panel. The configured value is kept next to it: a time-of-day
- * reminder counting down 22 hours to 14:00 would otherwise look as if the
- * configured 14:00 had been lost. */
+/* Format the alarm time for the list view.
+ *
+ * A time-of-day reminder shows its configured time and, while running, the time
+ * left: "14:00 -> 22:21:42". Without the configured value a reminder counting
+ * down 22 hours would look as if its 14:00 setting had been lost.
+ *
+ * A countdown only shows the remaining time while it runs. Its configured value
+ * would repeat the same information ("0h 10m 00s -> 9:59"), so it is shown only
+ * when the reminder is idle. */
 static gchar *
 format_alarm_time (ChronoGuardAlarm *alarm)
 {
-  gint         remaining = chronoguard_alarm_get_remaining (alarm);
-  gchar       *configured;
-  gchar       *left;
-  gchar       *result;
+  gint   remaining = chronoguard_alarm_get_remaining (alarm);
+  gchar *configured;
+  gchar *left;
+  gchar *result;
 
   if (chronoguard_alarm_get_is_countdown (alarm))
     {
       gint t = chronoguard_alarm_get_time (alarm);
-      configured = g_strdup_printf (_("%dh %02dm %02ds"), t / 3600, (t % 3600) / 60, t % 60);
+
+      if (remaining >= 0)
+        return format_remaining_time (remaining);
+
+      return g_strdup_printf (_("%dh %02dm %02ds"), t / 3600, (t % 3600) / 60, t % 60);
     }
-  else
-    {
-      gint t = chronoguard_alarm_get_time (alarm);
-      configured = g_strdup_printf (_("%02d:%02d%s"), t / 60, t % 60,
-                                    chronoguard_alarm_get_is_utc (alarm) ? " UTC" : "");
-    }
+
+  {
+    gint t = chronoguard_alarm_get_time (alarm);
+    configured = g_strdup_printf (_("%02d:%02d%s"), t / 60, t % 60,
+                                  chronoguard_alarm_get_is_utc (alarm) ? " UTC" : "");
+  }
 
   if (remaining < 0)
     return configured;
@@ -121,6 +219,14 @@ on_countdown_toggled (GtkToggleButton *button, AlarmDialogData *data)
   gtk_widget_set_sensitive (data->spin_ah, !countdown);
   gtk_widget_set_sensitive (data->spin_am, !countdown);
   gtk_widget_set_sensitive (data->cb_utc, !countdown);
+
+  /* The repeat checkbox means different things for the two kinds, so retitle it
+   * instead of leaving a generic label the user has to interpret. */
+  if (data->cb_repeat != NULL)
+    gtk_button_set_label (GTK_BUTTON (data->cb_repeat),
+                          countdown
+                            ? _("Restart automatically after it fires")
+                            : _("Repeat every day at this time"));
 }
 
 /* Build the add/edit alarm dialog. */
@@ -277,6 +383,22 @@ build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
                         chronoguard_alarm_get_message (alarm));
   gtk_box_pack_start (GTK_BOX (hbox), data->message_entry, TRUE, TRUE, 0);
 
+  /* Repeat after firing. The label is set right after creation because
+   * on_countdown_toggled() already ran while this widget did not exist yet, and
+   * its NULL guard means the label was never adapted. */
+  data->cb_repeat = gtk_check_button_new ();
+  if (is_edit)
+    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_repeat),
+                                  chronoguard_alarm_get_repeat (alarm));
+  else
+    /* A fresh countdown is a one-shot: the user asks for a repeat explicitly. */
+    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_repeat), FALSE);
+  gtk_button_set_label (GTK_BUTTON (data->cb_repeat),
+                        gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->rb_countdown))
+                          ? _("Restart automatically after it fires")
+                          : _("Repeat every day at this time"));
+  gtk_box_pack_start (GTK_BOX (vbox), data->cb_repeat, FALSE, FALSE, 0);
+
   /* Auto start */
   data->cb_autostart = gtk_check_button_new_with_label (_("Start automatically when panel loads"));
   if (is_edit)
@@ -335,6 +457,8 @@ read_alarm_dialog (AlarmDialogData *data, ChronoGuardAlarm *alarm)
   chronoguard_alarm_set_is_countdown (alarm, countdown);
   chronoguard_alarm_set_auto_start (
       alarm, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->cb_autostart)));
+  chronoguard_alarm_set_repeat (
+      alarm, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->cb_repeat)));
 
   if (countdown)
     {
@@ -419,8 +543,6 @@ typedef struct
 } AlarmTabData;
 
 /* local variable block types for the tree view columns */
-
-enum { COL_NAME = 0, COL_TIME, COL_COMMAND, COL_ALARM, N_COLS };
 
 static void refresh_alarm_store (AlarmTabData *td);
 
@@ -531,13 +653,14 @@ refresh_alarm_store (AlarmTabData *td)
     {
       ChronoGuardAlarm *alarm = li->data;
       gchar *timestr = format_alarm_time (alarm);
-      const gchar *state = chronoguard_alarm_get_timer_on (alarm)
-                             ? (chronoguard_alarm_get_is_paused (alarm) ? _("paused") : _("running"))
-                             : _("stopped");
-      gchar *namestr = g_strdup_printf ("%s [%s]", chronoguard_alarm_get_name (alarm), state);
+      gchar *kindstr = format_alarm_kind (alarm);
+      AlarmState state = alarm_state_of (alarm);
+
       gtk_list_store_insert_with_values (td->store, &iter, -1,
-          COL_NAME, namestr,
+          COL_STATUS, alarm_state_text (state),
+          COL_NAME, chronoguard_alarm_get_name (alarm),
           COL_TIME, timestr,
+          COL_KIND, kindstr,
           COL_COMMAND, chronoguard_alarm_get_command (alarm),
           COL_ALARM, alarm,
           -1);
@@ -546,7 +669,7 @@ refresh_alarm_store (AlarmTabData *td)
       if (alarm == selected)
         gtk_tree_selection_select_iter (sel, &iter);
 
-      g_free (namestr);
+      g_free (kindstr);
       g_free (timestr);
     }
 }
@@ -580,9 +703,15 @@ on_refresh_tick (gpointer user_data)
   for (li = chronoguard_alarm_engine_get_alarms (td->engine); li != NULL; li = li->next)
     {
       ChronoGuardAlarm *alarm = li->data;
-      g_string_append_printf (sig, "%p:%d:%d:%s;", (void *) alarm,
+      /* Every field that the status and kind columns are derived from must be
+       * part of the signature, otherwise a change in one of them would not
+       * trigger a repaint. */
+      g_string_append_printf (sig, "%p:%d:%d:%d:%d:%d:%s;", (void *) alarm,
                               chronoguard_alarm_get_timer_on (alarm),
                               chronoguard_alarm_get_is_paused (alarm),
+                              chronoguard_alarm_get_fired (alarm),
+                              chronoguard_alarm_get_repeat (alarm),
+                              chronoguard_alarm_get_is_countdown (alarm),
                               chronoguard_alarm_get_name (alarm));
     }
 
@@ -660,16 +789,31 @@ chronoguard_alarm_ui_build_tab (ChronoGuardAlarmEngine *engine, GtkWindow *paren
   gtk_widget_set_size_request (sw, 360, 180);
   gtk_box_pack_start (GTK_BOX (hbox), sw, TRUE, TRUE, 0);
 
-  td->store = gtk_list_store_new (N_COLS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_POINTER);
+  td->store = gtk_list_store_new (N_COLS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
+                                  G_TYPE_STRING, G_TYPE_STRING, G_TYPE_POINTER);
   tree = gtk_tree_view_new_with_model (GTK_TREE_MODEL (td->store));
   td->tree = tree;
   g_object_unref (td->store);
+
+  /* Status first: a word plus a colour so the enabled state is visible without
+   * selecting a row. The colour is derived from the word by a cell data
+   * function; storing it as a model column would duplicate information that
+   * can go out of sync. */
+  renderer = gtk_cell_renderer_text_new ();
+  g_object_set (renderer, "weight", PANGO_WEIGHT_BOLD, NULL);
+  col = gtk_tree_view_column_new_with_attributes (_("Status"), renderer, "text", COL_STATUS, NULL);
+  gtk_tree_view_column_set_cell_data_func (GTK_TREE_VIEW_COLUMN (col), renderer,
+                                           status_cell_data_func, NULL, NULL);
+  gtk_tree_view_append_column (GTK_TREE_VIEW (tree), col);
 
   renderer = gtk_cell_renderer_text_new ();
   col = gtk_tree_view_column_new_with_attributes (_("Reminder"), renderer, "text", COL_NAME, NULL);
   gtk_tree_view_append_column (GTK_TREE_VIEW (tree), col);
   renderer = gtk_cell_renderer_text_new ();
   col = gtk_tree_view_column_new_with_attributes (_("Time"), renderer, "text", COL_TIME, NULL);
+  gtk_tree_view_append_column (GTK_TREE_VIEW (tree), col);
+  renderer = gtk_cell_renderer_text_new ();
+  col = gtk_tree_view_column_new_with_attributes (_("Type"), renderer, "text", COL_KIND, NULL);
   gtk_tree_view_append_column (GTK_TREE_VIEW (tree), col);
   renderer = gtk_cell_renderer_text_new ();
   col = gtk_tree_view_column_new_with_attributes (_("Command"), renderer, "text", COL_COMMAND, NULL);
