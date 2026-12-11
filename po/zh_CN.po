@@ -522,3 +522,9 @@ msgid "stopped"
 msgstr "已停止"
 
 
+
+msgid "Miscellaneous"
+msgstr "杂项"
+
+msgid "Break action"
+msgstr "休息动作"
