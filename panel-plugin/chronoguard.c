@@ -177,6 +177,7 @@ static void           time_out_mode_changed                       (XfcePanelPlug
                                                                    XfcePanelPluginMode mode,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_about                              (XfcePanelPlugin   *plugin);
+static GtkWidget*     time_out_wrap_tab                            (GtkWidget         *page);
 static void           time_out_configure                          (XfcePanelPlugin   *plugin,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_end_configure                      (GtkDialog         *dialog,
@@ -839,6 +840,24 @@ time_out_about (XfcePanelPlugin *plugin)
                          NULL);
 }
 
+/* Wrap a tab page in a scrolled window whose minimum height is small, so that
+ * a tall page (e.g. timed reminders) does not force the whole preferences
+ * dialog to grow.  The dialog can then be resized freely and tall pages simply
+ * scroll internally. */
+static GtkWidget*
+time_out_wrap_tab (GtkWidget *page)
+{
+  GtkWidget *sw = gtk_scrolled_window_new (NULL, NULL);
+
+  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (sw),
+                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (sw), 260);
+  gtk_container_add (GTK_CONTAINER (sw), page);
+  gtk_widget_show (sw);
+
+  return sw;
+}
+
 static void
 time_out_configure (XfcePanelPlugin *plugin,
                     TimeOutPlugin   *time_out)
@@ -882,7 +901,7 @@ time_out_configure (XfcePanelPlugin *plugin,
 
   gtk_window_set_icon_name (GTK_WINDOW (dialog), "chronoguard");
   gtk_window_set_position (GTK_WINDOW (dialog), GTK_WIN_POS_CENTER);
-  gtk_window_set_default_size (GTK_WINDOW (dialog), 520, 560);
+  gtk_window_set_default_size (GTK_WINDOW (dialog), 560, 480);
 
   notebook = gtk_notebook_new ();
   gtk_notebook_set_tab_pos (GTK_NOTEBOOK (notebook), GTK_POS_TOP);
@@ -895,7 +914,7 @@ time_out_configure (XfcePanelPlugin *plugin,
    * ============================================================ */
   page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
   gtk_container_set_border_width (GTK_CONTAINER (page), 6);
-  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, gtk_label_new (_("Display")));
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Display")));
   gtk_widget_show (page);
 
   /* Appearance frame */
@@ -996,7 +1015,7 @@ time_out_configure (XfcePanelPlugin *plugin,
    * ============================================================ */
   page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
   gtk_container_set_border_width (GTK_CONTAINER (page), 6);
-  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, gtk_label_new (_("Eye protection")));
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Eye protection")));
   gtk_widget_show (page);
 
   /* --- Time settings --- */
@@ -1236,7 +1255,7 @@ time_out_configure (XfcePanelPlugin *plugin,
    * Tab 3: Timed reminders (alarm engine UI)
    * ============================================================ */
   page = chronoguard_alarm_ui_build_tab (time_out->alarm_engine, GTK_WINDOW (dialog));
-  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, gtk_label_new (_("Timed reminders")));
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Timed reminders")));
   gtk_widget_show (page);
 
   /* ============================================================
@@ -1244,7 +1263,7 @@ time_out_configure (XfcePanelPlugin *plugin,
    * ============================================================ */
   page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
   gtk_container_set_border_width (GTK_CONTAINER (page), 12);
-  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), page, gtk_label_new (_("Screen saver")));
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Screen saver")));
   gtk_widget_show (page);
 
   label = gtk_label_new (_("Screen saver settings will be available in a future release.\n\n"
