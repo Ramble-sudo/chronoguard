@@ -68,6 +68,14 @@
 /* Global UI language: 0 = follow system, 1 = English, 2 = 简体中文 */
 #define DEFAULT_UI_LANGUAGE                0
 #define DEFAULT_DISPLAY_REMINDER           TRUE
+/* TRUE = panel shows the countdown, FALSE = panel shows the target clock time */
+#define DEFAULT_BREAK_COUNTDOWN_MODE       TRUE
+#define DEFAULT_REMINDER_COUNTDOWN_MODE    TRUE
+
+/* When a break ends and the user is still away, keep the screen covered by
+ * starting the screensaver instead of unlocking. */
+#define DEFAULT_RESUME_SCREENSAVER         FALSE
+#define DEFAULT_RESUME_IDLE_SECONDS         20   /* still idle after the break = away */
 
 /* Number of random break messages (defined in chronoguard-lock-screen.c) */
 #define BREAK_MESSAGE_COUNT 6
@@ -132,6 +140,13 @@ struct _TimeOutPlugin
   /* Global UI language + reminder display */
   gint               ui_language;             /* 0 = follow system, 1 = English, 2 = 简体中文 */
   guint              display_reminder : 1;    /* show next reminder countdown in the panel */
+  guint              break_countdown_mode : 1;/* panel break group: countdown vs. clock time */
+  guint              reminder_countdown_mode : 1; /* panel reminder group: countdown vs. clock */
+
+  /* Auto-resume screensaver: when the break ends while the user is still idle,
+   * activate the screensaver instead of unlocking the screen. */
+  guint              resume_screensaver : 1;
+  gint               resume_idle_seconds;     /* idle time that counts as "still away" */
 
   /* Timed reminders (alarm engine) */
   ChronoGuardAlarmEngine *alarm_engine;
@@ -241,6 +256,16 @@ static void           time_out_postpone_window_changed            (GtkSpinButton
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_ui_language_changed               (GtkComboBox       *combo,
                                                                    TimeOutPlugin     *time_out);
+static void           time_out_break_window_language_changed      (GtkComboBox       *combo,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_break_countdown_mode_toggled       (GtkToggleButton   *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_reminder_countdown_mode_toggled    (GtkToggleButton   *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_resume_screensaver_toggled         (GtkToggleButton   *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_resume_idle_seconds_changed        (GtkSpinButton     *spin,
+                                                                   TimeOutPlugin     *time_out);
 static gboolean       time_out_rebuild_configure_for_language    (gpointer           user_data);
 static void           time_out_display_reminder_toggled          (GtkToggleButton   *button,
                                                                    TimeOutPlugin     *time_out);
@@ -286,6 +311,7 @@ static gboolean       time_out_reenable_skip                      (gpointer     
 static gboolean       time_out_fade_in_step                       (gpointer           user_data);
 static gboolean       time_out_hide_cancel_button                 (gpointer           user_data);
 static gboolean       time_out_hide_postpone_button               (gpointer           user_data);
+static void           time_out_start_screensaver                  (void);
 static void           time_out_persist_runtime_state              (TimeOutPlugin     *time_out);
 
 
@@ -364,6 +390,69 @@ chronoguard_apply_saved_ui_language (XfcePanelPlugin *plugin)
   chronoguard_apply_ui_language (lang);
 }
 
+/* Format a wall-clock time (seconds from now) as HH:MM in the panel. */
+static gchar *
+time_out_format_clock_time (gint seconds_from_now)
+{
+  GDateTime *now;
+  GDateTime *target;
+  gchar     *text;
+
+  now = g_date_time_new_now_local ();
+  target = g_date_time_add_seconds (now, seconds_from_now);
+
+  /* Use the 24h clock form the user configured in their locale where possible */
+  text = g_date_time_format (target, "%H:%M");
+
+  g_date_time_unref (target);
+  g_date_time_unref (now);
+
+  return text;
+}
+
+/* Set a label's text only when it actually changes. In clock mode the panel
+ * text stays identical for a whole minute while the tick runs every second,
+ * so comparing first avoids a pointless relayout each tick. */
+static void
+time_out_label_set_text_if_changed (GtkWidget  *label,
+                                    const gchar *text)
+{
+  const gchar *current;
+
+  if (label == NULL || text == NULL)
+    return;
+
+  current = gtk_label_get_text (GTK_LABEL (label));
+  if (g_strcmp0 (current, text) != 0)
+    gtk_label_set_text (GTK_LABEL (label), text);
+}
+
+/* Write the break group's label for a given remaining time, honouring the
+ * user's choice between a countdown and the clock time of the break. */
+static void
+time_out_update_panel_time_label (TimeOutPlugin *time_out,
+                                  gint           seconds_remaining)
+{
+  if (time_out->time_label == NULL)
+    return;
+
+  if (time_out->break_countdown_mode)
+    {
+      GString *short_time_string = time_out_countdown_seconds_to_string (
+          seconds_remaining, time_out->display_seconds,
+          time_out->display_hours, TRUE);
+      time_out_label_set_text_if_changed (time_out->time_label,
+                                          short_time_string->str);
+      g_string_free (short_time_string, TRUE);
+    }
+  else
+    {
+      gchar *clock_text = time_out_format_clock_time (seconds_remaining);
+      time_out_label_set_text_if_changed (time_out->time_label, clock_text);
+      g_free (clock_text);
+    }
+}
+
 /* Refresh the panel's "next reminder" icon+label from the alarm engine. */
 static void
 time_out_refresh_reminder_display (TimeOutPlugin *time_out)
@@ -384,8 +473,19 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
   if (alarm == NULL || (remaining = chronoguard_alarm_get_remaining (alarm)) < 0)
     {
       /* No reminder configured/running yet: keep the group visible with a
-       * neutral zero countdown instead of an empty label. */
-      gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "0:00:00");
+       * neutral placeholder instead of an empty label. In clock mode a zero
+       * countdown would be wrong, so show a dash placeholder there. */
+      gtk_label_set_text (GTK_LABEL (time_out->reminder_label),
+                          time_out->reminder_countdown_mode ? "0:00:00" : "--:--");
+      return;
+    }
+
+  if (!time_out->reminder_countdown_mode)
+    {
+      /* Show the target clock time instead of the remaining seconds. */
+      gchar *clock_text = time_out_format_clock_time (remaining);
+      time_out_label_set_text_if_changed (time_out->reminder_label, clock_text);
+      g_free (clock_text);
       return;
     }
 
@@ -394,7 +494,7 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
                                                         time_out->display_seconds,
                                                         time_out->display_hours,
                                                         TRUE);
-    gtk_label_set_text (GTK_LABEL (time_out->reminder_label), s->str);
+    time_out_label_set_text_if_changed (time_out->reminder_label, s->str);
     g_string_free (s, TRUE);
   }
 }
@@ -458,6 +558,10 @@ time_out_new (XfcePanelPlugin *plugin)
   time_out->break_window_language = DEFAULT_BREAK_WINDOW_LANGUAGE;
   time_out->ui_language = DEFAULT_UI_LANGUAGE;
   time_out->display_reminder = DEFAULT_DISPLAY_REMINDER;
+  time_out->break_countdown_mode = DEFAULT_BREAK_COUNTDOWN_MODE;
+  time_out->reminder_countdown_mode = DEFAULT_REMINDER_COUNTDOWN_MODE;
+  time_out->resume_screensaver = DEFAULT_RESUME_SCREENSAVER;
+  time_out->resume_idle_seconds = DEFAULT_RESUME_IDLE_SECONDS;
   time_out->alarm_engine = chronoguard_alarm_engine_new ();
   time_out->reminder_update_id = 0;
   time_out->reminder_icon = NULL;
@@ -911,6 +1015,8 @@ time_out_configure (XfcePanelPlugin *plugin,
   GtkWidget *checkbutton;
   GtkWidget *filebutton;
   GtkWidget *sep;
+  GtkWidget *resume_check;
+  GtkWidget *resume_label;
 
   g_return_if_fail (plugin != NULL);
   g_return_if_fail (time_out != NULL);
@@ -1023,14 +1129,63 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_widget_set_hexpand (combo, TRUE);
   gtk_widget_show (combo);
 
+  /* The break window has its own language: it is shown on top of everything
+   * during a break, so it may need a different language than the UI. */
+  label = gtk_label_new (_("Break window language:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
+  gtk_widget_show (label);
+  combo = gtk_combo_box_text_new ();
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Follow system language"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("English"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Simplified Chinese"));
+  if (time_out->break_window_language < 0 ||
+      time_out->break_window_language > TIME_OUT_LANG_ZH)
+    time_out->break_window_language = TIME_OUT_LANG_AUTO;
+  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->break_window_language);
+  g_signal_connect (combo, "changed", G_CALLBACK (time_out_break_window_language_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), combo, 1, 1, 1, 1);
+  gtk_widget_set_hexpand (combo, TRUE);
+  gtk_widget_show (combo);
+
   sep = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
   gtk_box_pack_start (GTK_BOX (page), sep, FALSE, TRUE, 0);
   gtk_widget_show (sep);
 
-  checkbutton = gtk_check_button_new_with_label (_("Display next reminder countdown in the panel"));
+  /* Panel time display: one switch per group. Checked = countdown,
+   unchecked = the clock time at which the event happens. */
+  framebox = xfce_gtk_frame_box_new (_("Panel time display"), &bin);
+  gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
+  gtk_widget_show (framebox);
+
+  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_container_add (GTK_CONTAINER (bin), vbox);
+  gtk_widget_show (vbox);
+
+  checkbutton = gtk_check_button_new_with_label (
+      _("Show the break time as a countdown"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->break_countdown_mode);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_break_countdown_mode_toggled), time_out);
+  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (
+      _("Show the reminder time as a countdown"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->reminder_countdown_mode);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_reminder_countdown_mode_toggled), time_out);
+  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (
+      _("Show the next reminder in the panel"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_reminder);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_reminder_toggled), time_out);
-  gtk_box_pack_start (GTK_BOX (page), checkbutton, FALSE, TRUE, 0);
+  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
   gtk_widget_show (checkbutton);
 
   /* ============================================================
@@ -1229,6 +1384,41 @@ time_out_configure (XfcePanelPlugin *plugin,
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_postpone_window_changed), time_out);
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 7, 1, 1);
   gtk_widget_show (spin);
+
+  /* When a break ends while the user is still away, keep the screen covered:
+   * start the screensaver instead of unlocking, so the break is not wasted by
+   * an unattended screen coming back to life. */
+  resume_check = gtk_check_button_new_with_label (
+      _("If still idle when the break ends, start the screensaver"));
+  checkbutton = resume_check;
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->resume_screensaver);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_resume_screensaver_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 8, 2, 1);
+  gtk_widget_show (checkbutton);
+  g_object_set_data (G_OBJECT (plugin), "resume-screensaver-check", checkbutton);
+
+  label = gtk_label_new (_("Count as idle after (seconds):"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 9, 1, 1);
+  gtk_widget_show (label);
+  resume_label = label;
+  spin = gtk_spin_button_new_with_range (1, 3600, 1);
+  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->resume_idle_seconds);
+  g_signal_connect (spin, "value-changed",
+                    G_CALLBACK (time_out_resume_idle_seconds_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 9, 1, 1);
+  gtk_widget_set_hexpand (spin, TRUE);
+  gtk_widget_show (spin);
+  g_object_set_data (G_OBJECT (plugin), "resume-idle-seconds-spin", spin);
+  /* The option only matters for an automatic resume, and the threshold only
+   * matters when the option is enabled. */
+  gtk_widget_set_sensitive (resume_check, time_out->auto_resume);
+  gtk_widget_set_sensitive (resume_label, time_out->auto_resume &&
+                                           time_out->resume_screensaver);
+  gtk_widget_set_sensitive (spin, time_out->auto_resume &&
+                                  time_out->resume_screensaver);
 
   /* ============================================================
    * Tab 3: Timed reminders (alarm engine UI)
@@ -1431,6 +1621,21 @@ time_out_auto_resume_toggled (GtkToggleButton *toggle_button,
 
   /* Set resume attribute */
   time_out->auto_resume = gtk_toggle_button_get_active (toggle_button);
+
+  /* The "start the screensaver when still idle" option only has an effect when
+   * the break ends by itself, so keep it unusable otherwise. */
+  {
+    GtkWidget *check = g_object_get_data (G_OBJECT (time_out->plugin),
+                                          "resume-screensaver-check");
+    GtkWidget *spin = g_object_get_data (G_OBJECT (time_out->plugin),
+                                         "resume-idle-seconds-spin");
+
+    if (check != NULL)
+      gtk_widget_set_sensitive (check, time_out->auto_resume);
+    if (spin != NULL)
+      gtk_widget_set_sensitive (spin, time_out->auto_resume &&
+                                      time_out->resume_screensaver);
+  }
 }
 
 
@@ -1607,6 +1812,39 @@ time_out_postpone_window_changed (GtkSpinButton *spin_button,
 
 
 
+/* Keep the screen covered after a break when the user never came back.
+ * The idle threshold spin is only meaningful when the option is enabled. */
+static void
+time_out_resume_screensaver_toggled (GtkToggleButton *button,
+                                     TimeOutPlugin   *time_out)
+{
+  GtkWidget *spin;
+
+  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (button));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->resume_screensaver = gtk_toggle_button_get_active (button);
+
+  spin = g_object_get_data (G_OBJECT (time_out->plugin), "resume-idle-seconds-spin");
+  if (spin != NULL)
+    gtk_widget_set_sensitive (spin, time_out->resume_screensaver &&
+                                    time_out->auto_resume);
+}
+
+
+
+static void
+time_out_resume_idle_seconds_changed (GtkSpinButton *spin,
+                                      TimeOutPlugin *time_out)
+{
+  g_return_if_fail (GTK_IS_SPIN_BUTTON (spin));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->resume_idle_seconds = gtk_spin_button_get_value_as_int (spin);
+}
+
+
+
 /* Rebuild the open preferences dialog in the newly selected language. The
  * dialog is closed through its normal response handler so all settings are
  * saved first; the idle callback then reopens it on the same tab. */
@@ -1642,8 +1880,9 @@ time_out_rebuild_configure_for_language (gpointer user_data)
   return FALSE;
 }
 
-/* One language selector controls the whole plugin: panel, menus, dialogs,
- * notifications and the break window. */
+/* The interface language controls the panel, menus and dialogs. The break
+ * window has its own selector because that full-screen overlay may target a
+ * different reader, so it is deliberately left untouched here. */
 static void
 time_out_ui_language_changed (GtkComboBox   *combo,
                               TimeOutPlugin *time_out)
@@ -1656,11 +1895,6 @@ time_out_ui_language_changed (GtkComboBox   *combo,
     time_out->ui_language = 0;
 
   chronoguard_apply_ui_language (time_out->ui_language);
-
-  /* Keep the break window in sync with the global setting. */
-  time_out->break_window_language = time_out->ui_language;
-  time_out_lock_screen_set_language (time_out->lock_screen,
-                                     (TimeOutLang) time_out->ui_language);
 
   /* Relabel the right-click menu immediately. */
   if (time_out->menu_add_reminder != NULL)
@@ -1707,6 +1941,53 @@ time_out_display_reminder_toggled (GtkToggleButton *button,
       else
         gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "");
     }
+}
+
+/* Panel break group: countdown (checked) or the break's clock time. */
+static void
+time_out_break_countdown_mode_toggled (GtkToggleButton *button,
+                                       TimeOutPlugin   *time_out)
+{
+  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (button));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->break_countdown_mode = gtk_toggle_button_get_active (button);
+
+  /* Refresh immediately with the current remaining time (no side effects). */
+  if (time_out_countdown_get_running (time_out->break_countdown))
+    time_out_update_panel_time_label (
+        time_out,
+        time_out_countdown_get_remaining (time_out->break_countdown));
+}
+
+/* Panel reminder group: countdown (checked) or the reminder's clock time. */
+static void
+time_out_reminder_countdown_mode_toggled (GtkToggleButton *button,
+                                          TimeOutPlugin   *time_out)
+{
+  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (button));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->reminder_countdown_mode = gtk_toggle_button_get_active (button);
+  time_out_refresh_reminder_display (time_out);
+}
+
+/* Break window language: independent from the interface language because the
+ * break window is a full-screen overlay that may target different readers. */
+static void
+time_out_break_window_language_changed (GtkComboBox   *combo,
+                                        TimeOutPlugin *time_out)
+{
+  g_return_if_fail (GTK_IS_COMBO_BOX (combo));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->break_window_language = gtk_combo_box_get_active (combo);
+  if (time_out->break_window_language < 0)
+    time_out->break_window_language = TIME_OUT_LANG_AUTO;
+
+  /* Apply immediately so the next break (and any visible one) uses it. */
+  time_out_lock_screen_set_language (time_out->lock_screen,
+                                     (TimeOutLang) time_out->break_window_language);
 }
 
 
@@ -1817,7 +2098,12 @@ time_out_load_settings (TimeOutPlugin *time_out)
 
   /* Global UI language + reminder display */
   gint      ui_language = DEFAULT_UI_LANGUAGE;
+  gint      break_window_language = DEFAULT_BREAK_WINDOW_LANGUAGE;
   gboolean  display_reminder = DEFAULT_DISPLAY_REMINDER;
+  gboolean  break_countdown_mode = DEFAULT_BREAK_COUNTDOWN_MODE;
+  gboolean  reminder_countdown_mode = DEFAULT_REMINDER_COUNTDOWN_MODE;
+  gboolean  resume_screensaver = DEFAULT_RESUME_SCREENSAVER;
+  gint      resume_idle_seconds = DEFAULT_RESUME_IDLE_SECONDS;
 
   g_return_if_fail (time_out != NULL);
 
@@ -1861,9 +2147,12 @@ time_out_load_settings (TimeOutPlugin *time_out)
           cancel_window_seconds = xfce_rc_read_int_entry (rc, "chronoguard-cancel-window-seconds", cancel_window_seconds);
           postpone_window_seconds = xfce_rc_read_int_entry (rc, "chronoguard-postpone-window-seconds", postpone_window_seconds);
           ui_language = xfce_rc_read_int_entry (rc, "chronoguard-ui-language", ui_language);
-          if (!xfce_rc_has_entry (rc, "chronoguard-ui-language"))
-            ui_language = xfce_rc_read_int_entry (rc, "chronoguard-break-window-language", ui_language);
+          break_window_language = xfce_rc_read_int_entry (rc, "chronoguard-break-window-language", break_window_language);
           display_reminder = xfce_rc_read_bool_entry (rc, "chronoguard-display-reminder", display_reminder);
+          break_countdown_mode = xfce_rc_read_bool_entry (rc, "chronoguard-break-countdown-mode", break_countdown_mode);
+          reminder_countdown_mode = xfce_rc_read_bool_entry (rc, "chronoguard-reminder-countdown-mode", reminder_countdown_mode);
+          resume_screensaver = xfce_rc_read_bool_entry (rc, "chronoguard-resume-screensaver", resume_screensaver);
+          resume_idle_seconds = xfce_rc_read_int_entry (rc, "chronoguard-resume-idle-seconds", resume_idle_seconds);
 
           /* Load timed reminders from their own rc groups */
           chronoguard_alarm_engine_load (time_out->alarm_engine, rc);
@@ -1908,11 +2197,18 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->postpone_window_seconds = postpone_window_seconds;
   time_out->ui_language = ui_language;
   time_out->display_reminder = display_reminder;
+  time_out->break_countdown_mode = break_countdown_mode;
+  time_out->reminder_countdown_mode = reminder_countdown_mode;
+  time_out->resume_screensaver = resume_screensaver;
+  time_out->resume_idle_seconds = resume_idle_seconds;
 
-  /* The single Display-tab selector controls the break window too. */
-  time_out->break_window_language = ui_language;
+  /* The break window keeps its own language, separate from the UI language. */
+  if (break_window_language < TIME_OUT_LANG_AUTO ||
+      break_window_language > TIME_OUT_LANG_ZH)
+    break_window_language = TIME_OUT_LANG_AUTO;
+  time_out->break_window_language = break_window_language;
   time_out_lock_screen_set_language (time_out->lock_screen,
-                                     (TimeOutLang) ui_language);
+                                     (TimeOutLang) break_window_language);
 
   /* Apply the global UI language and panel reminder visibility */
   chronoguard_apply_ui_language (time_out->ui_language);
@@ -1974,9 +2270,13 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_int_entry (rc, "chronoguard-cancel-window-seconds", time_out->cancel_window_seconds);
           xfce_rc_write_int_entry (rc, "chronoguard-postpone-window-seconds", time_out->postpone_window_seconds);
           /* Keep the legacy key in sync for older configurations. */
-          xfce_rc_write_int_entry (rc, "chronoguard-break-window-language", time_out->ui_language);
           xfce_rc_write_int_entry (rc, "chronoguard-ui-language", time_out->ui_language);
+          xfce_rc_write_int_entry (rc, "chronoguard-break-window-language", time_out->break_window_language);
           xfce_rc_write_bool_entry (rc, "chronoguard-display-reminder", time_out->display_reminder);
+          xfce_rc_write_bool_entry (rc, "chronoguard-break-countdown-mode", time_out->break_countdown_mode);
+          xfce_rc_write_bool_entry (rc, "chronoguard-reminder-countdown-mode", time_out->reminder_countdown_mode);
+          xfce_rc_write_bool_entry (rc, "chronoguard-resume-screensaver", time_out->resume_screensaver);
+          xfce_rc_write_int_entry (rc, "chronoguard-resume-idle-seconds", time_out->resume_idle_seconds);
 
           /* Save timed reminders into their own rc groups */
           chronoguard_alarm_engine_save (time_out->alarm_engine, rc);
@@ -2406,13 +2706,7 @@ time_out_start_lock_countdown (TimeOutPlugin *time_out)
     {
       /* Ask the desktop's screensaver to activate; the plugin window is
        * still on top so the countdown remains visible where supported. */
-      GError *error = NULL;
-      if (!g_spawn_command_line_async ("xset s activate", &error))
-        {
-          g_warning ("Failed to start screensaver: %s",
-                     error != NULL ? error->message : "unknown error");
-          g_clear_error (&error);
-        }
+      time_out_start_screensaver ();
     }
   else if (time_out->break_action == BREAK_ACTION_IMAGE &&
            time_out->break_image_path != NULL)
@@ -2568,7 +2862,6 @@ time_out_break_countdown_update (TimeOutCountdown *countdown,
                                  gint              seconds_remaining,
                                  TimeOutPlugin    *time_out)
 {
-  GString *short_time_string;
   GString *long_time_string;
 
   g_return_if_fail (TIME_OUT_IS_COUNTDOWN (countdown));
@@ -2586,19 +2879,17 @@ time_out_break_countdown_update (TimeOutCountdown *countdown,
       time_out_show_prebreak_notice (time_out);
     }
 
-  /* Get time strings */
-  short_time_string = time_out_countdown_seconds_to_string (seconds_remaining, time_out->display_seconds, time_out->display_hours, TRUE);
+  /* Get the tooltip string (independent of the panel's display mode) */
   long_time_string = time_out_countdown_seconds_to_string (seconds_remaining, TRUE, TRUE, FALSE);
 
-  /* Set label text */
-  gtk_label_set_text (GTK_LABEL (time_out->time_label), short_time_string->str);
+  /* Set label text: either the remaining time or the clock time of the break */
+  time_out_update_panel_time_label (time_out, seconds_remaining);
 
   /* Update tooltips */
   if (time_out_countdown_get_running (countdown) && time_out->enabled)
     gtk_widget_set_tooltip_text (time_out->ebox, long_time_string->str);
 
   /* Free time strings */
-  g_string_free (short_time_string, TRUE);
   g_string_free (long_time_string, TRUE);
 }
 
@@ -2639,6 +2930,27 @@ time_out_lock_countdown_update (TimeOutCountdown *countdown,
 
 
 
+/* Ask the desktop's screensaver to take over the screen. Used both by the
+ * "Start screensaver" break action and by the still-idle auto-resume path. */
+static void
+time_out_start_screensaver (void)
+{
+  GError *error = NULL;
+
+  if (!g_spawn_command_line_async ("xset s activate", &error))
+    {
+      g_warning ("Failed to start screensaver: %s",
+                 error != NULL ? error->message : "unknown error");
+      g_clear_error (&error);
+    }
+}
+
+
+
+/* End of a break. With "Resume automatically" the break window closes by
+ * itself; if the user is still away at that moment (no mouse/keyboard for at
+ * least resume_idle_seconds), locking the desktop back open would be wasteful,
+ * so the screensaver is started instead and the work cycle restarts behind it. */
 static void 
 time_out_lock_countdown_finish (TimeOutCountdown *countdown,
                                 TimeOutPlugin    *time_out)
@@ -2648,8 +2960,28 @@ time_out_lock_countdown_finish (TimeOutCountdown *countdown,
 
   if (time_out->auto_resume)
   {
-    /* Stop lock countdown */
+    gboolean still_away = FALSE;
+
+    /* The decision has to be made before the window is torn down, as that
+     * release of the keyboard grab counts as activity on some setups. */
+    if (time_out->resume_screensaver)
+      {
+        gint idle_seconds = time_out_idle_get_seconds ();
+
+        still_away = idle_seconds >= time_out->resume_idle_seconds;
+        DBG ("break over, idle %d s (threshold %d s) -> %s",
+             idle_seconds, time_out->resume_idle_seconds,
+             still_away ? "keep screen covered" : "resume work");
+      }
+
+    /* Stop lock countdown (also hides the break window) */
     time_out_stop_lock_countdown (time_out);
+
+    if (still_away)
+      {
+        time_out_start_screensaver ();
+        DBG ("still idle after the break; screensaver started");
+      }
 
     /* Start break countdown */
     time_out_start_break_countdown (time_out, time_out->break_countdown_seconds);

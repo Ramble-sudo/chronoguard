@@ -10,11 +10,23 @@ Major UI redesign and timed reminders:
   with configurable count/interval. Reminders persist in the plugin rc file.
 - Panel now shows a gray coffee cup (break) + reminder icon + countdown of
   the nearest active reminder, toggleable from the Display tab.
-- Added one global language switch (follow system / English / Simplified
-  Chinese) in the Display tab. It controls the dialog, right-click menu,
-  panel labels, notifications and the break window; LANGUAGE + setlocale are
-  both updated and the open dialog is rebuilt on the same tab.
 - Added "Add reminder..." to the panel right-click menu.
+- Language: the Display tab now has two independent selectors. "Interface
+  language" controls the dialog, right-click menu, panel labels and
+  notifications; "Break window language" controls the full-screen break
+  overlay only. Both offer follow system / English / Simplified Chinese,
+  update LANGUAGE + setlocale, and rebuild the open dialog on the same tab.
+- Panel time display: the break group and the reminder group each have their
+  own "show as a countdown" switch. Unchecked shows the wall-clock time of
+  the event (HH:MM) instead of the remaining time; with no active reminder
+  the clock mode shows "--:--" rather than a bogus zero countdown.
+- Auto resume: new "If still idle when the break ends, start the screensaver"
+  option with a configurable idle threshold. When a break ends and the user
+  is still away, the screensaver takes over instead of unlocking the desktop.
+- Timed reminders: each reminder can carry its own notification text; an
+  empty value falls back to the default sentence.
+- The coffee-cup break icon is now a monochrome outline with a transparent
+  interior and a thinner handle attached outside the cup body.
 - Rebuilt the zh_CN catalog from the current POT so every user-visible string
   has a Simplified Chinese translation.
 

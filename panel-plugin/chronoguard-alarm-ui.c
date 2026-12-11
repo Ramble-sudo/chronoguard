@@ -20,6 +20,7 @@ typedef struct
   GtkWidget              *name_entry;
   GtkWidget              *command_entry;
   GtkWidget              *info_entry;
+  GtkWidget              *message_entry;
 
   GtkWidget              *rb_countdown;
   GtkWidget              *spin_ch, *spin_cm, *spin_cs; /* countdown h:m:s */
@@ -228,6 +229,21 @@ build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
     gtk_entry_set_text (GTK_ENTRY (data->info_entry), chronoguard_alarm_get_info (alarm));
   gtk_box_pack_start (GTK_BOX (hbox), data->info_entry, TRUE, TRUE, 0);
 
+  /* Notification text */
+  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_box_pack_start (GTK_BOX (vbox), hbox, FALSE, FALSE, 0);
+  label = gtk_label_new (_("Notification text:"));
+  gtk_widget_set_size_request (label, 90, -1);
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_box_pack_start (GTK_BOX (hbox), label, FALSE, FALSE, 0);
+  data->message_entry = gtk_entry_new ();
+  gtk_entry_set_placeholder_text (GTK_ENTRY (data->message_entry),
+                                  _("Optional; empty = default message"));
+  if (is_edit && chronoguard_alarm_get_message (alarm))
+    gtk_entry_set_text (GTK_ENTRY (data->message_entry),
+                        chronoguard_alarm_get_message (alarm));
+  gtk_box_pack_start (GTK_BOX (hbox), data->message_entry, TRUE, TRUE, 0);
+
   /* Auto start */
   data->cb_autostart = gtk_check_button_new_with_label (_("Start automatically when panel loads"));
   if (is_edit)
@@ -276,11 +292,13 @@ read_alarm_dialog (AlarmDialogData *data, ChronoGuardAlarm *alarm)
   const gchar *name = gtk_entry_get_text (GTK_ENTRY (data->name_entry));
   const gchar *command = gtk_entry_get_text (GTK_ENTRY (data->command_entry));
   const gchar *info = gtk_entry_get_text (GTK_ENTRY (data->info_entry));
+  const gchar *message = gtk_entry_get_text (GTK_ENTRY (data->message_entry));
   gboolean countdown = gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->rb_countdown));
 
   chronoguard_alarm_set_name (alarm, name);
   chronoguard_alarm_set_command (alarm, command);
   chronoguard_alarm_set_info (alarm, info);
+  chronoguard_alarm_set_message (alarm, message);
   chronoguard_alarm_set_is_countdown (alarm, countdown);
   chronoguard_alarm_set_auto_start (
       alarm, gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->cb_autostart)));
