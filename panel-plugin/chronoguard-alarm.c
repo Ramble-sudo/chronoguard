@@ -25,8 +25,13 @@
 
 #include <glib.h>
 #include <glib/gi18n-lib.h>
+#include <time.h>
 #include <gtk/gtk.h>
 #include <libxfce4util/libxfce4util.h>
+
+#ifdef HAVE_LIBNOTIFY
+#include <libnotify/notify.h>
+#endif
 
 #include "chronoguard-alarm.h"
 
@@ -41,6 +46,15 @@ struct _ChronoGuardAlarm
   ChronoGuardAlarmUnit interval_unit;
   gboolean  is_utc;
   gboolean  auto_start;
+
+  /* Calendar schedule (mode == CHRONOGUARD_ALARM_SCHEDULE). `time` holds the
+   * firing time of day as minutes since midnight. Dates are YYYYMMDD ints. */
+  ChronoGuardScheduleKind schedule_kind;
+  guint8    weekdays;          /* bitmask, bit 0 = Sunday */
+  gint      start_date;        /* 0 = from today */
+  gint      end_date;          /* 0 = forever */
+  gint      end_count;         /* 0 = unlimited */
+  gint      fired_count;       /* firings so far, persisted for count limits */
 
   /* Whether the reminder re-arms after firing. Time-of-day reminders repeat by
    * default (same time the next day); countdowns do not, they are one-shot
@@ -88,6 +102,10 @@ struct _ChronoGuardAlarmEngine
   gint      repetitions;
   gint      repeat_interval;
   guint     update_timeout_id; /* single shared tick for all alarms */
+  /* Owner-supplied "is the screen busy?" probe. When it returns TRUE at fire
+   * time the engine uses a transient notification instead of a dialog. */
+  ChronoGuardBusyCheck busy_check;
+  gpointer             busy_check_data;
 };
 
 
@@ -105,6 +123,12 @@ chronoguard_alarm_new (const gchar *name)
   alarm->time = 300;
   alarm->mode = CHRONOGUARD_ALARM_COUNTDOWN;
   alarm->interval_unit = CHRONOGUARD_UNIT_MINUTES;
+  alarm->schedule_kind = CHRONOGUARD_SCHEDULE_ONCE;
+  alarm->weekdays = 0;
+  alarm->start_date = 0;
+  alarm->end_date = 0;
+  alarm->end_count = 0;
+  alarm->fired_count = 0;
   alarm->is_utc = FALSE;
   alarm->auto_start = FALSE;
   alarm->repeat = FALSE;
@@ -224,6 +248,8 @@ chronoguard_alarm_set_mode (ChronoGuardAlarm *alarm, ChronoGuardAlarmMode mode)
    * interval reminder is repeating by definition (that is what "every N"
    * means). Without this an edited alarm could keep a repeat flag that
    * contradicts its new type. */
+  /* A calendar schedule manages its own re-arming through its end conditions,
+   * so repeat has no meaning there; treat it as repeating for the UI's sake. */
   if (alarm->mode != mode)
     alarm->repeat = (mode != CHRONOGUARD_ALARM_COUNTDOWN);
 
@@ -255,6 +281,85 @@ chronoguard_alarm_set_interval_unit (ChronoGuardAlarm *alarm, ChronoGuardAlarmUn
 {
   g_return_if_fail (alarm != NULL);
   alarm->interval_unit = unit;
+}
+
+ChronoGuardScheduleKind
+chronoguard_alarm_get_schedule_kind (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->schedule_kind : CHRONOGUARD_SCHEDULE_ONCE;
+}
+
+void
+chronoguard_alarm_set_schedule_kind (ChronoGuardAlarm      *alarm,
+                                     ChronoGuardScheduleKind kind)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->schedule_kind = kind;
+}
+
+guint8
+chronoguard_alarm_get_weekdays (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->weekdays : 0;
+}
+
+void
+chronoguard_alarm_set_weekdays (ChronoGuardAlarm *alarm, guint8 mask)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->weekdays = mask;
+}
+
+gint
+chronoguard_alarm_get_start_date (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->start_date : 0;
+}
+
+void
+chronoguard_alarm_set_start_date (ChronoGuardAlarm *alarm, gint date)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->start_date = date;
+}
+
+gint
+chronoguard_alarm_get_end_date (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->end_date : 0;
+}
+
+void
+chronoguard_alarm_set_end_date (ChronoGuardAlarm *alarm, gint date)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->end_date = date;
+}
+
+gint
+chronoguard_alarm_get_end_count (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->end_count : 0;
+}
+
+void
+chronoguard_alarm_set_end_count (ChronoGuardAlarm *alarm, gint count)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->end_count = count;
+}
+
+gint
+chronoguard_alarm_get_fired_count (ChronoGuardAlarm *alarm)
+{
+  return alarm != NULL ? alarm->fired_count : 0;
+}
+
+void
+chronoguard_alarm_set_fired_count (ChronoGuardAlarm *alarm, gint count)
+{
+  g_return_if_fail (alarm != NULL);
+  alarm->fired_count = count;
 }
 
 gboolean
@@ -363,6 +468,17 @@ chronoguard_alarm_engine_new (void)
   engine->repeat_interval = 10;
 
   return engine;
+}
+
+void
+chronoguard_alarm_engine_set_busy_check (ChronoGuardAlarmEngine *engine,
+                                         ChronoGuardBusyCheck    cb,
+                                         gpointer                user_data)
+{
+  g_return_if_fail (engine != NULL);
+
+  engine->busy_check = cb;
+  engine->busy_check_data = user_data;
 }
 
 void
@@ -571,23 +687,18 @@ alarm_notify_destroy (GtkWidget *dialog, AlarmNotifyData *nd)
   g_free (nd);
 }
 
-/* Show the "time is up" window without blocking the timer engine. The dialog
- * used to run with gtk_dialog_run(), which enters a nested main loop: nothing
- * after it executed until the user clicked a button, so a chained "then start"
- * alarm was never started while the notification was still open. */
+/* The centre-screen dialog. Shown only when the screen is idle, or as a
+ * fallback when a desktop notification cannot be delivered. It never uses
+ * gtk_dialog_run(): that enters a nested main loop and would block chained
+ * "then start" reminders until the user clicked a button. */
 static void
-alarm_fire_notification (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+alarm_show_dialog (ChronoGuardAlarmEngine *engine,
+                   ChronoGuardAlarm        *alarm,
+                   const gchar             *message,
+                   const gchar             *title)
 {
   GtkWidget       *dialog;
   AlarmNotifyData *nd;
-  gchar           *message, *title;
-
-  /* Use the user-supplied notification text when one was set. */
-  if (alarm->message != NULL && *alarm->message != '\0')
-    message = g_strdup (alarm->message);
-  else
-    message = g_strdup_printf (_("Time is up for the reminder \"%s\"."), alarm->name);
-  title = g_strdup (_("ChronoGuard reminder"));
 
   dialog = gtk_message_dialog_new (NULL, GTK_DIALOG_DESTROY_WITH_PARENT,
                                    GTK_MESSAGE_INFO, GTK_BUTTONS_NONE,
@@ -606,6 +717,67 @@ alarm_fire_notification (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm
   g_signal_connect (dialog, "destroy", G_CALLBACK (alarm_notify_destroy), nd);
 
   gtk_widget_show (dialog);
+}
+
+#ifdef HAVE_LIBNOTIFY
+/* Transient desktop notification for a busy screen: lives in the notification
+ * area, never grabs focus or covers the screen, and expires after a few
+ * seconds. If no daemon answers, fall back to alarm_show_dialog() directly
+ * (never back into the dispatcher, which would recurse). */
+static void
+alarm_fire_transient_notification (ChronoGuardAlarmEngine *engine,
+                                   ChronoGuardAlarm        *alarm,
+                                   const gchar             *message,
+                                   const gchar             *title)
+{
+  NotifyNotification *note;
+  GError             *error = NULL;
+
+  if (!notify_is_initted () && !notify_init ("chronoguard"))
+    {
+      alarm_show_dialog (engine, alarm, message, title);
+      return;
+    }
+
+  note = notify_notification_new (title, message, "chronoguard");
+  notify_notification_set_timeout (note, NOTIFY_EXPIRES_DEFAULT);
+  notify_notification_set_urgency (note, NOTIFY_URGENCY_NORMAL);
+
+  if (!notify_notification_show (note, &error))
+    {
+      g_warning ("Failed to show reminder notification: %s",
+                 error != NULL ? error->message : "unknown error");
+      if (error != NULL)
+        g_error_free (error);
+      g_object_unref (note);
+      alarm_show_dialog (engine, alarm, message, title);
+      return;
+    }
+
+  g_object_unref (note);
+}
+#endif
+
+/* Decide how to present a fired reminder. Busy screen + libnotify available
+ * means a transient notification; otherwise the familiar dialog. */
+static void
+alarm_fire_notification (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
+{
+  gchar *message, *title;
+
+  if (alarm->message != NULL && *alarm->message != '\0')
+    message = g_strdup (alarm->message);
+  else
+    message = g_strdup_printf (_("Time is up for the reminder \"%s\"."), alarm->name);
+  title = g_strdup (_("ChronoGuard reminder"));
+
+#ifdef HAVE_LIBNOTIFY
+  if (engine->busy_check != NULL &&
+      engine->busy_check (engine->busy_check_data))
+    alarm_fire_transient_notification (engine, alarm, message, title);
+  else
+#endif
+    alarm_show_dialog (engine, alarm, message, title);
 
   g_free (message);
   g_free (title);
@@ -727,6 +899,207 @@ interval_seconds_until_next (ChronoGuardAlarm *alarm)
   return interval_seconds_until_next_fixed (alarm);
 }
 
+/* ---- Calendar schedule -------------------------------------------------- */
+
+/* Helper: does this GDate match the schedule's day rule? */
+static gboolean
+schedule_day_matches (ChronoGuardScheduleKind kind,
+                      guint8                  weekdays,
+                      const GDate            *day,
+                      gint                    start_date)
+{
+  guint      d, m;
+  guint8     bit;
+  GDateWeekday wd;
+
+  switch (kind)
+    {
+    case CHRONOGUARD_SCHEDULE_ONCE:
+    case CHRONOGUARD_SCHEDULE_DAILY:
+      return TRUE;
+
+    case CHRONOGUARD_SCHEDULE_WEEKLY:
+      wd = g_date_get_weekday (day); /* 1=Monday .. 7=Sunday */
+      /* Map GDate's weekday to our bit layout (bit 0 = Sunday). */
+      bit = (wd == G_DATE_SUNDAY) ? CHRONOGUARD_WEEKDAY_SUNDAY
+                                  : (guint8) (1u << wd);
+      return (weekdays & bit) != 0;
+
+    case CHRONOGUARD_SCHEDULE_MONTHLY:
+      d = (guint) (start_date % 100);
+      return (guint) g_date_get_day (day) == d;
+
+    case CHRONOGUARD_SCHEDULE_YEARLY:
+      d = (guint) (start_date % 100);
+      m = (guint) ((start_date / 100) % 100);
+      return (guint) g_date_get_day (day) == d &&
+             (guint) g_date_get_month (day) == m;
+
+    default:
+      return FALSE;
+    }
+}
+
+/* Convert a YYYYMMDD integer to a GDate. Returns FALSE for invalid dates. */
+static gboolean
+schedule_parse_date (gint date, GDate *out)
+{
+  gint y, m, d;
+
+  if (date <= 0)
+    return FALSE;
+
+  y = date / 10000;
+  m = (date / 100) % 100;
+  d = date % 100;
+
+  if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31)
+    return FALSE;
+  if (!g_date_valid_dmy (d, m, y))
+    return FALSE;
+
+  g_date_set_dmy (out, d, m, y);
+  return TRUE;
+}
+
+/* Seconds from `now_unix` until the next occurrence of a calendar schedule.
+ * Returns -1 when there is no future occurrence (expired one-shot, or a
+ * repeating rule whose end_date has passed). `time_of_day` is minutes since
+ * midnight (hour*60+minute). This is a pure function of its arguments so it
+ * can be unit-tested without an alarm object. */
+gint
+chronoguard_schedule_seconds_until_next (ChronoGuardScheduleKind kind,
+                                         guint8                  weekdays,
+                                         gint                    start_date,
+                                         gint                    end_date,
+                                         gint                    time_of_day,
+                                         gint64                  now_unix,
+                                         gboolean                utc)
+{
+  GDateTime *now_dt;
+  GDate      now_date, day, end_gdate, start_gdate;
+  gint       cur_h, cur_m, cur_s;
+  gint       target_secs;
+  gint       i;
+
+  /* Reject a meaningless time of day. */
+  if (time_of_day < 0 || time_of_day >= 24 * 60)
+    return -1;
+
+  /* Callers that want a deterministic result (tests) pass a fixed instant in
+   * now_unix; otherwise the real clock is used. */
+  if (now_unix > 0)
+    now_dt = g_date_time_new_from_unix_local (now_unix);
+  else
+    now_dt = utc ? g_date_time_new_now_utc () : g_date_time_new_now_local ();
+  if (G_UNLIKELY (now_dt == NULL))
+    return -1;
+
+  cur_h = g_date_time_get_hour (now_dt);
+  cur_m = g_date_time_get_minute (now_dt);
+  cur_s = g_date_time_get_second (now_dt);
+  g_date_set_dmy (&now_date,
+                  g_date_time_get_day_of_month (now_dt),
+                  g_date_time_get_month (now_dt),
+                  g_date_time_get_year (now_dt));
+  target_secs = time_of_day * 60;
+
+  /* One-shot: fire at start_date/time; a past target has no next occurrence. */
+  if (kind == CHRONOGUARD_SCHEDULE_ONCE)
+    {
+      GDateTime *target;
+      gint64     diff;
+      gint       y, m, d;
+
+      if (!schedule_parse_date (start_date, &start_gdate))
+        {
+          g_date_time_unref (now_dt);
+          return -1;
+        }
+      y = g_date_get_year (&start_gdate);
+      m = g_date_get_month (&start_gdate);
+      d = g_date_get_day (&start_gdate);
+      target = utc ? g_date_time_new_utc (y, m, d, time_of_day / 60,
+                                          time_of_day % 60, 0)
+                   : g_date_time_new_local (y, m, d, time_of_day / 60,
+                                            time_of_day % 60, 0);
+      if (target == NULL)
+        {
+          g_date_time_unref (now_dt);
+          return -1;
+        }
+      diff = g_date_time_difference (target, now_dt) / G_TIME_SPAN_SECOND;
+      g_date_time_unref (target);
+      g_date_time_unref (now_dt);
+      return diff > 0 ? (gint) diff : -1;
+    }
+
+  /* Repeating: scan forward day by day from today (or start_date if later),
+   * up to one year ahead, stopping at end_date. A day matches when its rule
+   * applies AND its target time is still in the future. */
+  g_date_clear (&end_gdate, 1);
+  if (end_date > 0 && schedule_parse_date (end_date, &end_gdate))
+    {
+      if (g_date_compare (&now_date, &end_gdate) > 0)
+        {
+          g_date_time_unref (now_dt);
+          return -1;
+        }
+    }
+  else
+    g_date_clear (&end_gdate, 1);
+
+  day = now_date;
+  if (start_date > 0 && schedule_parse_date (start_date, &start_gdate))
+    {
+      if (g_date_compare (&day, &start_gdate) < 0)
+        day = start_gdate;
+    }
+
+  for (i = 0; i < 366; i++)
+    {
+      GDateTime *target;
+      gint64     diff;
+
+      if (g_date_valid (&end_gdate) && g_date_compare (&day, &end_gdate) > 0)
+        break;
+
+      if (schedule_day_matches (kind, weekdays, &day, start_date))
+        {
+          target = utc ? g_date_time_new_utc (g_date_get_year (&day),
+                                              g_date_get_month (&day),
+                                              g_date_get_day (&day),
+                                              time_of_day / 60,
+                                              time_of_day % 60, 0)
+                       : g_date_time_new_local (g_date_get_year (&day),
+                                                g_date_get_month (&day),
+                                                g_date_get_day (&day),
+                                                time_of_day / 60,
+                                                time_of_day % 60, 0);
+          if (target != NULL)
+            {
+              diff = g_date_time_difference (target, now_dt) / G_TIME_SPAN_SECOND;
+              g_date_time_unref (target);
+              /* A future target on the matching day is the next occurrence.
+               * target_secs <= now => diff <= 0 => keep scanning tomorrow. */
+              if (diff > 0)
+                {
+                  g_date_time_unref (now_dt);
+                  return (gint) diff;
+                }
+            }
+        }
+
+      if (!g_date_valid (&day))
+        break;
+      g_date_add_days (&day, 1);
+    }
+
+  (void) cur_h; (void) cur_m; (void) cur_s; (void) target_secs;
+  g_date_time_unref (now_dt);
+  return -1;
+}
+
 void
 chronoguard_alarm_engine_start_alarm (ChronoGuardAlarmEngine *engine, ChronoGuardAlarm *alarm)
 {
@@ -791,6 +1164,13 @@ chronoguard_alarm_engine_start_alarm_full (ChronoGuardAlarmEngine *engine,
 
       case CHRONOGUARD_ALARM_INTERVAL:
         timeout_period = interval_seconds_until_next (alarm);
+        break;
+
+      case CHRONOGUARD_ALARM_SCHEDULE:
+        timeout_period = chronoguard_schedule_seconds_until_next (
+            alarm->schedule_kind, alarm->weekdays,
+            alarm->start_date, alarm->end_date, alarm->time,
+            0, alarm->is_utc);
         break;
     }
 
@@ -953,6 +1333,11 @@ alarm_update_function (gpointer data)
               alarm->timer_on = FALSE;
               alarm->fired = TRUE;
 
+              /* A calendar schedule counts its firings so count limits and
+               * "once" rules can decide whether to re-arm below. */
+              if (alarm->mode == CHRONOGUARD_ALARM_SCHEDULE)
+                alarm->fired_count++;
+
               /* Resolve command: per-alarm first, then global */
               {
                 const gchar *command = NULL;
@@ -995,6 +1380,35 @@ alarm_update_function (gpointer data)
                    * engine->update_timeout_id is still our own (nonzero) id.
                    * Without this the chain starts but never counts down. */
                   call_again = TRUE;
+                }
+              else if (alarm->mode == CHRONOGUARD_ALARM_SCHEDULE)
+                {
+                  /* A calendar schedule re-arms itself while its limits allow:
+                   * ONCE never does, a count limit stops after N firings, and
+                   * an end_date stops after that day. Otherwise (permanent
+                   * schedule) it computes the next matching day. */
+                  gboolean schedule_done = FALSE;
+
+                  if (alarm->schedule_kind == CHRONOGUARD_SCHEDULE_ONCE)
+                    schedule_done = TRUE;
+                  if (alarm->end_count > 0 && alarm->fired_count >= alarm->end_count)
+                    schedule_done = TRUE;
+                  if (alarm->end_date > 0)
+                    {
+                      GDate today, limit;
+                      g_date_clear (&today, 1);
+                      g_date_clear (&limit, 1);
+                      g_date_set_time_t (&today, time (NULL));
+                      if (schedule_parse_date (alarm->end_date, &limit) &&
+                          g_date_compare (&today, &limit) > 0)
+                        schedule_done = TRUE;
+                    }
+
+                  if (!schedule_done)
+                    {
+                      chronoguard_alarm_engine_start_alarm_full (engine, alarm, FALSE);
+                      call_again = TRUE;
+                    }
                 }
               else if (alarm->repeat)
                 {
@@ -1051,6 +1465,14 @@ chronoguard_alarm_engine_save (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
       xfce_rc_write_int_entry (rc, "time", alarm->time);
       xfce_rc_write_int_entry (rc, "mode", (gint) alarm->mode);
       xfce_rc_write_int_entry (rc, "interval-unit", (gint) alarm->interval_unit);
+      /* Calendar schedule fields. Written for every reminder so that editing
+       * an alarm into schedule mode has a complete record; harmless otherwise. */
+      xfce_rc_write_int_entry (rc, "schedule-kind", (gint) alarm->schedule_kind);
+      xfce_rc_write_int_entry (rc, "weekdays", (gint) alarm->weekdays);
+      xfce_rc_write_int_entry (rc, "start-date", alarm->start_date);
+      xfce_rc_write_int_entry (rc, "end-date", alarm->end_date);
+      xfce_rc_write_int_entry (rc, "end-count", alarm->end_count);
+      xfce_rc_write_int_entry (rc, "fired-count", alarm->fired_count);
       xfce_rc_write_bool_entry (rc, "is_countdown", alarm->mode == CHRONOGUARD_ALARM_COUNTDOWN);
       xfce_rc_write_bool_entry (rc, "is_utc", alarm->is_utc);
       xfce_rc_write_bool_entry (rc, "autostart", alarm->auto_start);
@@ -1154,7 +1576,7 @@ chronoguard_alarm_engine_load (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
           if (xfce_rc_has_entry (rc, "mode"))
             {
               gint raw = xfce_rc_read_int_entry (rc, "mode", 0);
-              if (raw < CHRONOGUARD_ALARM_COUNTDOWN || raw > CHRONOGUARD_ALARM_INTERVAL)
+              if (raw < CHRONOGUARD_ALARM_COUNTDOWN || raw > CHRONOGUARD_ALARM_SCHEDULE)
                 raw = CHRONOGUARD_ALARM_COUNTDOWN;
               mode = (ChronoGuardAlarmMode) raw;
             }
@@ -1174,6 +1596,26 @@ chronoguard_alarm_engine_load (ChronoGuardAlarmEngine *engine, gpointer rc_ptr)
             raw = CHRONOGUARD_UNIT_MINUTES;
           chronoguard_alarm_set_interval_unit (alarm, (ChronoGuardAlarmUnit) raw);
         }
+
+        /* Calendar schedule fields. Older files have none; the defaults set in
+         * chronoguard_alarm_new() then apply (once, no weekdays, no limits). */
+        {
+          gint kind = xfce_rc_read_int_entry (rc, "schedule-kind",
+                                              CHRONOGUARD_SCHEDULE_ONCE);
+          if (kind < CHRONOGUARD_SCHEDULE_ONCE || kind > CHRONOGUARD_SCHEDULE_YEARLY)
+            kind = CHRONOGUARD_SCHEDULE_ONCE;
+          chronoguard_alarm_set_schedule_kind (alarm, (ChronoGuardScheduleKind) kind);
+        }
+        chronoguard_alarm_set_weekdays (
+            alarm, (guint8) xfce_rc_read_int_entry (rc, "weekdays", 0));
+        chronoguard_alarm_set_start_date (
+            alarm, xfce_rc_read_int_entry (rc, "start-date", 0));
+        chronoguard_alarm_set_end_date (
+            alarm, xfce_rc_read_int_entry (rc, "end-date", 0));
+        chronoguard_alarm_set_end_count (
+            alarm, xfce_rc_read_int_entry (rc, "end-count", 0));
+        chronoguard_alarm_set_fired_count (
+            alarm, xfce_rc_read_int_entry (rc, "fired-count", 0));
         chronoguard_alarm_set_is_utc (
             alarm, xfce_rc_read_bool_entry (rc, "is_utc", FALSE));
         chronoguard_alarm_set_auto_start (

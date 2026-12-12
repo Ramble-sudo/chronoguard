@@ -84,6 +84,132 @@ msgstr "重复"
 msgid "One-shot"
 msgstr "一次性"
 
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "no days"
+msgstr "未选择日期"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+#, c-format
+msgid "once at %02d:%02d"
+msgstr "单次于 %02d:%02d"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+#, c-format
+msgid "daily %02d:%02d"
+msgstr "每天 %02d:%02d"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+#, c-format
+msgid "day %d %02d:%02d"
+msgstr "每月 %d 日 %02d:%02d"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+#, c-format
+msgid "yearly %02d-%02d %02d:%02d"
+msgstr "每年 %02d-%02d %02d:%02d"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+#, c-format
+msgid "%d times"
+msgstr "%d 次"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+#, c-format
+msgid "until %s"
+msgstr "直到 %s"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Forever"
+msgstr "永久"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "On a schedule (date / weekday)"
+msgstr "按日程（日期 / 星期）"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Occurs:"
+msgstr "发生："
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Once (single date and time)"
+msgstr "单次（指定日期时间）"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Daily"
+msgstr "每天"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Weekly (choose weekdays)"
+msgstr "每周（选择星期几）"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Monthly (day of month)"
+msgstr "每月（每月第几天）"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Yearly (month and day)"
+msgstr "每年（月和日）"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Start date:"
+msgstr "开始日期："
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "End date:"
+msgstr "结束日期："
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "End after (times):"
+msgstr "结束后（次数）："
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "At time:"
+msgstr "时间："
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "never"
+msgstr "永久"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Sun"
+msgstr "日"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Mon"
+msgstr "一"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Tue"
+msgstr "二"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Wed"
+msgstr "三"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Thu"
+msgstr "四"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Fri"
+msgstr "五"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Sat"
+msgstr "六"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "For Once this is the firing date; for repeating rules it is the first day."
+msgstr "单次模式下这是触发日期；循环模式下这是起始日期。"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "Last day to fire; leave empty to repeat forever."
+msgstr "最后触发日期；留空则永久循环。"
+
+#: panel-plugin/chronoguard-alarm-ui.c
+msgid "0 = no limit; otherwise stop after this many firings."
+msgstr "0 表示不限制；否则触发这么多次后停止。"
+
 #: panel-plugin/chronoguard-alarm-ui.c:172
 #: panel-plugin/chronoguard-alarm-ui.c:468
 msgid "minutes"
@@ -368,17 +494,9 @@ msgstr "注意：图标和时间不能同时隐藏。"
 msgid "Display icon"
 msgstr "显示图标"
 
-#: panel-plugin/chronoguard.c:1102
-msgid "Display remaining time in the panel"
-msgstr "在面板上显示剩余时间"
-
-#: panel-plugin/chronoguard.c:1108
-msgid "Display hours"
-msgstr "显示小时"
-
-#: panel-plugin/chronoguard.c:1114
-msgid "Display seconds"
-msgstr "显示秒数"
+#: panel-plugin/chronoguard.c:1147
+msgid "Display time"
+msgstr "显示时间"
 
 #. Global language frame
 #: panel-plugin/chronoguard.c:1125
@@ -483,6 +601,38 @@ msgstr "智能休息"
 #: panel-plugin/chronoguard.c:1335
 msgid "Pause timer when idle"
 msgstr "空闲时暂停计时"
+
+#: panel-plugin/chronoguard.c
+msgid "Busy screen detection"
+msgstr "忙碌屏幕检测"
+
+#: panel-plugin/chronoguard.c
+msgid "Pause the break countdown during busy screens"
+msgstr "屏幕忙碌时暂停休息倒计时"
+
+#: panel-plugin/chronoguard.c
+msgid "Fullscreen windows"
+msgstr "全屏窗口"
+
+#: panel-plugin/chronoguard.c
+msgid "Meeting / media applications"
+msgstr "会议 / 媒体应用"
+
+#: panel-plugin/chronoguard.c
+msgid "Screen saver / lock screen"
+msgstr "屏保 / 锁屏"
+
+#: panel-plugin/chronoguard.c
+msgid "Application names (comma separated):"
+msgstr "应用名称（以逗号分隔）："
+
+#: panel-plugin/chronoguard.c
+msgid "Matched against the window class, case-insensitively."
+msgstr "与窗口类名匹配，不区分大小写。"
+
+#: panel-plugin/chronoguard.c
+msgid "Paused (busy screen)"
+msgstr "已暂停（屏幕忙碌）"
 
 #: panel-plugin/chronoguard.c:1342
 msgid "Idle threshold (minutes):"

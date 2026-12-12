@@ -1,7 +1,7 @@
 project(
   'chronoguard',
   'c',
-version : '2.0.2',
+version : '2.1.0',
   license : 'GPL-2.0-or-later',
   meson_version : '>= 0.54.0',
   default_options : ['c_std=gnu11', 'buildtype=debugoptimized', 'warning_level=2']
@@ -30,6 +30,7 @@ libxfce4ui = dependency('libxfce4ui-2', version: dependency_versions['xfce4'])
 libxfce4util = dependency('libxfce4util-1.0', version: dependency_versions['xfce4'])
 x11 = dependency('x11', version: dependency_versions['x11'], required: get_option('x11'))
 xscrnsaver = dependency('xscrnsaver', required: false)
+libnotify = dependency('libnotify', required: false)
 
 feature_cflags = []
 if x11.found()
@@ -37,6 +38,9 @@ if x11.found()
 endif
 if xscrnsaver.found()
   feature_cflags += '-DHAVE_XSCRNSAVER=1'
+endif
+if libnotify.found()
+  feature_cflags += '-DHAVE_LIBNOTIFY=1'
 endif
 
 extra_cflags = []

@@ -56,8 +56,38 @@ typedef enum
   CHRONOGUARD_ALARM_TIME_OF_DAY,
   /* Fire every N minutes/hours/days/weeks/months/years. The amount lives in
    * `time` and the unit in `interval_unit`. */
-  CHRONOGUARD_ALARM_INTERVAL
+  CHRONOGUARD_ALARM_INTERVAL,
+  /* Fire on a calendar schedule: once at an absolute date/time, or repeating
+   * daily / on chosen weekdays / monthly / yearly, with an optional start
+   * date, end date and firing-count limit. See ChronoGuardScheduleKind. */
+  CHRONOGUARD_ALARM_SCHEDULE
 } ChronoGuardAlarmMode;
+
+/* Calendar rule used by CHRONOGUARD_ALARM_SCHEDULE. */
+typedef enum
+{
+  CHRONOGUARD_SCHEDULE_ONCE = 0,    /* one absolute date + time */
+  CHRONOGUARD_SCHEDULE_DAILY,       /* every day at the given time */
+  CHRONOGUARD_SCHEDULE_WEEKLY,      /* on selected weekdays at the given time */
+  CHRONOGUARD_SCHEDULE_MONTHLY,     /* on a given day of each month */
+  CHRONOGUARD_SCHEDULE_YEARLY       /* on a given month+day each year */
+} ChronoGuardScheduleKind;
+
+/* Bit positions for the weekday mask (matches GDateTime: 0=Sunday). */
+#define CHRONOGUARD_WEEKDAY_SUNDAY    (1u << 0)
+#define CHRONOGUARD_WEEKDAY_MONDAY    (1u << 1)
+#define CHRONOGUARD_WEEKDAY_TUESDAY   (1u << 2)
+#define CHRONOGUARD_WEEKDAY_WEDNESDAY (1u << 3)
+#define CHRONOGUARD_WEEKDAY_THURSDAY  (1u << 4)
+#define CHRONOGUARD_WEEKDAY_FRIDAY    (1u << 5)
+#define CHRONOGUARD_WEEKDAY_SATURDAY  (1u << 6)
+
+/* Convenience: Monday to Friday. */
+#define CHRONOGUARD_WEEKDAYS_WORKDAYS (CHRONOGUARD_WEEKDAY_MONDAY | \
+                                       CHRONOGUARD_WEEKDAY_TUESDAY | \
+                                       CHRONOGUARD_WEEKDAY_WEDNESDAY | \
+                                       CHRONOGUARD_WEEKDAY_THURSDAY | \
+                                       CHRONOGUARD_WEEKDAY_FRIDAY)
 
 /* Unit of an interval reminder. Month and year are calendar units: they are
  * walked with GDateTime instead of being converted to a fixed number of
@@ -110,6 +140,34 @@ void              chronoguard_alarm_set_next_alarm (ChronoGuardAlarm *alarm,
 gboolean          chronoguard_alarm_get_timer_on   (ChronoGuardAlarm *alarm);
 gboolean          chronoguard_alarm_get_is_paused  (ChronoGuardAlarm *alarm);
 gint              chronoguard_alarm_get_remaining  (ChronoGuardAlarm *alarm);
+
+/* ---- Calendar schedule (CHRONOGUARD_ALARM_SCHEDULE) ---- */
+
+ChronoGuardScheduleKind chronoguard_alarm_get_schedule_kind (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_schedule_kind (ChronoGuardAlarm *alarm,
+                                                       ChronoGuardScheduleKind kind);
+guint8            chronoguard_alarm_get_weekdays     (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_weekdays     (ChronoGuardAlarm *alarm, guint8 mask);
+/* Dates are YYYYMMDD integers; 0 means "not set" (start = today, end = never). */
+gint              chronoguard_alarm_get_start_date  (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_start_date  (ChronoGuardAlarm *alarm, gint date);
+gint              chronoguard_alarm_get_end_date    (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_end_date    (ChronoGuardAlarm *alarm, gint date);
+gint              chronoguard_alarm_get_end_count   (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_end_count   (ChronoGuardAlarm *alarm, gint count);
+gint              chronoguard_alarm_get_fired_count (ChronoGuardAlarm *alarm);
+void              chronoguard_alarm_set_fired_count (ChronoGuardAlarm *alarm, gint count);
+
+/* Pure scheduling kernel: seconds from now_unix to the next occurrence.
+ * now_unix <= 0 means "use the real clock"; -1 return means no occurrence. */
+gint              chronoguard_schedule_seconds_until_next (
+                                         ChronoGuardScheduleKind kind,
+                                         guint8                  weekdays,
+                                         gint                    start_date,
+                                         gint                    end_date,
+                                         gint                    time_of_day,
+                                         gint64                  now_unix,
+                                         gboolean                utc);
 
 /* TRUE when the reminder has already fired and is not armed again (a finished
  * one-shot). Runtime state, cleared whenever the reminder is started. */
@@ -172,6 +230,16 @@ gint                    chronoguard_alarm_engine_get_repetitions (ChronoGuardAla
 void                    chronoguard_alarm_engine_set_repetitions (ChronoGuardAlarmEngine *engine, gint v);
 gint                    chronoguard_alarm_engine_get_repeat_interval (ChronoGuardAlarmEngine *engine);
 void                    chronoguard_alarm_engine_set_repeat_interval (ChronoGuardAlarmEngine *engine, gint v);
+
+/* When the engine fires, the owner can ask whether the screen is "busy"
+ * (fullscreen video, meeting, screen share, slideshow, screensaver/lock).
+ * In that case the engine shows a transient desktop notification instead of
+ * the centre-screen dialog, so a notification never covers the presentation.
+ * The callback is optional; without it the dialog is always used. */
+typedef gboolean (*ChronoGuardBusyCheck) (gpointer user_data);
+void                    chronoguard_alarm_engine_set_busy_check (ChronoGuardAlarmEngine *engine,
+                                                                 ChronoGuardBusyCheck    cb,
+                                                                 gpointer                user_data);
 
 /* Persistence: save/load alarms + global options into the plugin rc file.
  * Uses dedicated groups 'chronoguard-alarm-N' and 'chronoguard-alarm-options'.

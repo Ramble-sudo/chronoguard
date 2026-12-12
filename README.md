@@ -2,7 +2,7 @@
 
 **护眼定时休息 + 事件定时提醒** —— 一个轻量级的 XFCE 面板插件。
 
-当前版本：**2.0.2**（变更历史见 [`NEWS`](NEWS)）
+当前版本：**2.1.0**（变更历史见 [`NEWS`](NEWS)）
 
 ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作为定时器在指定时刻提醒你处理事件。它占用资源极小，原生集成到 XFCE 面板，不依赖 Electron 等重型运行时。
 
@@ -114,8 +114,14 @@ xfce4-panel -r
 | `chronoguard-resume-idle-seconds` | 判定"仍空闲"所需的空闲秒数 |
 | `chronoguard-skip-disable-seconds` | 跳过休息后的禁用期 |
 | `chronoguard-persist-state` | 持久化运行状态 |
+| `chronoguard-display-time` | 面板是否显示时间文字（true 显示 h:mm:ss，false 只留图标）。2.1.0 起取代旧的 display-seconds / display-hours |
+| `chronoguard-focus-detection` | 忙碌屏幕检测总开关 |
+| `chronoguard-focus-detect-fullscreen` / `-apps` / `-lock` | 分别检测全屏窗口 / 名单中的应用 / 屏保锁屏 |
+| `chronoguard-focus-app-list` | 忙碌应用名单（WM_CLASS 关键字，逗号分隔，可编辑） |
 
 定时提醒保存在独立 rc 分组 `chronoguard-alarm-N`（每个提醒一项：name/command/info/message/time/mode/interval-unit/is_countdown/is_utc/autostart/repeat/running/stopped/remaining/next）与 `chronoguard-alarm-options`（全局命令与重复设置）。`mode` 与 `interval-unit` 为 2.0.0 新增，同时保留 `is_countdown` 供旧版读取。
+
+2.1.0 新增日程模式（`mode=3`，`CHRONOGUARD_ALARM_SCHEDULE`）及其字段：`schedule-kind`（0 单次 / 1 每天 / 2 每周 / 3 每月 / 4 每年）、`weekdays`（星期位掩码，bit 0 = 周日）、`start-date` / `end-date`（YYYYMMDD，0 表示未设/永久）、`end-count`（触发次数上限，0 无限）、`fired-count`（已触发次数）。这些字段对所有提醒都写入，旧提醒按默认值读取，行为不变。
 
 `running`、`stopped`、`remaining` 为 2.0.2 新增，三者描述"重启后这个提醒该不该继续跑"：
 
