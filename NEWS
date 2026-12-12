@@ -1,3 +1,35 @@
+2.1.0 (2026-12-12)
+=====
+Calendar schedules, quiet notifications on busy screens, and a simpler Display tab.
+
+Reminders gained a fourth trigger mode, "On a schedule". It covers a single
+absolute date/time, every day, selected weekdays (e.g. Monday to Friday for a
+13:00 lunch break), a day of each month, or a month/day each year. Each rule has
+an optional start date, end date and firing-count limit, so "the Spring Festival
+week, check the children's homework every day" and "forever, every Monday" are
+both expressible. The old countdown, time-of-day and interval modes are left
+untouched, and saved reminders keep working unchanged.
+
+The break countdown now pauses when the screen is busy: a fullscreen window
+(video, slideshow, screen share), a meeting/media application whose WM_CLASS
+matches the editable name list, or an active screensaver / lock screen. Idle and
+busy-screen pauses are arbitrated by a bitmask so neither can resume a pause the
+other owns; the countdown resumes with its exact remaining time. This can be
+disabled per source in the Eye protection tab.
+
+When a reminder fires on a busy screen, it goes to the desktop notification
+area and disappears by itself instead of covering the presentation with a
+centre-screen dialog. This uses libnotify when available and falls back to the
+dialog when no notification daemon answers. No new dependency is mandatory.
+
+The Display tab lost two redundant switches. "Display hours" was a no-op for
+the panel (the formatter always included hours); "Display seconds" only changed
+the format. Both are replaced by one "Display time" switch: checked shows the
+full h:mm:ss with seconds always present, unchecked leaves only the icon, which
+is what the "icon and time cannot be hidden simultaneously" note always meant.
+Existing configurations carry over: the old display-time value is reused, and
+the two obsolete rc keys are removed on the next save.
+
 2.0.2 (2026-12-11)
 =====
 Settings that survive a reboot, and tooltips that describe their own group.

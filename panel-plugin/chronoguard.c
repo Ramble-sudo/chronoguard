@@ -32,6 +32,7 @@
 #include "chronoguard-countdown.h"
 #include "chronoguard-lock-screen.h"
 #include "chronoguard-idle.h"
+#include "chronoguard-focus.h"
 #include "chronoguard-alarm.h"
 #include "chronoguard-alarm-ui.h"
 
@@ -41,8 +42,6 @@
 #define DEFAULT_ENABLED                    TRUE
 #define DEFAULT_ALLOW_POSTPONE             TRUE
 #define DEFAULT_AUTO_RESUME                FALSE
-#define DEFAULT_DISPLAY_SECONDS            TRUE
-#define DEFAULT_DISPLAY_HOURS              FALSE
 #define DEFAULT_DISPLAY_TIME               TRUE
 #define DEFAULT_DISPLAY_ICON               TRUE
 #define DEFAULT_BREAK_COUNTDOWN_SECONDS    1800 /* 30 minutes */
@@ -85,6 +84,18 @@
 #define BREAK_ACTION_SCREENSAVER  1
 #define BREAK_ACTION_IMAGE        2
 
+/* Reasons the break countdown can be held. Independent bits so that, e.g.,
+ * leaving fullscreen while still idle cannot resume the countdown. */
+#define PAUSE_REASON_IDLE          (1u << 0)
+#define PAUSE_REASON_FOCUS         (1u << 1)
+
+/* Defaults for busy-screen detection. On by default, with all three sources
+ * enabled; the app list can be edited in the Eye protection tab. */
+#define DEFAULT_FOCUS_DETECTION         TRUE
+#define DEFAULT_FOCUS_DETECT_FULLSCREEN TRUE
+#define DEFAULT_FOCUS_DETECT_APPS       TRUE
+#define DEFAULT_FOCUS_DETECT_LOCK       TRUE
+
 /* Messages shown at random during a break are defined in
  * chronoguard-lock-screen.c (bilingual); here we only need the count. */
 
@@ -113,15 +124,25 @@ struct _TimeOutPlugin
   gint               lock_countdown_seconds;
   gint               postpone_countdown_seconds;
   guint              enabled : 1;
-  guint              display_seconds : 1;              
-  guint              display_hours : 1;              
+  /* display_time owns the panel's time text: checked shows h:mm:ss (seconds
+   * always included), unchecked shows only the icon. It replaces the old
+   * "display remaining time" + "display seconds" + "display hours" trio,
+   * which overlapped and left "icon and time cannot both be hidden" with no
+   * single switch to explain it. */
+  guint              display_time : 1;
   guint              display_icon : 1;
   guint              allow_postpone : 1;
-  guint              display_time : 1;
   guint              auto_resume : 1;
 
   /* Enhanced settings */
   guint              idle_detection : 1;      /* pause countdown while away */
+  /* Busy-scene detection: pause the break countdown while a fullscreen app,
+   * a meeting app, or the screensaver/lock screen owns the display. */
+  guint              focus_detection : 1;
+  guint              focus_detect_fullscreen : 1;
+  guint              focus_detect_apps : 1;
+  guint              focus_detect_screen_lock : 1;
+  gchar             *focus_app_list;          /* editable WM_CLASS token list */
   guint              strict_mode : 1;         /* disallow postpone and lock buttons */
   gint               idle_threshold_seconds;  /* inactivity time that pauses the timer */
   gint               prebreak_seconds;        /* 0 disables the pre-break notice */
@@ -152,8 +173,12 @@ struct _TimeOutPlugin
   ChronoGuardAlarmEngine *alarm_engine;
   guint                   reminder_update_id; /* 1s tick for the panel reminder display */
 
-  /* Runtime state */
-  guint              idle_paused : 1;         /* countdown paused due to user being away */
+  /* Runtime pause arbitration. Several independent reasons can hold the break
+   * countdown (user idle, fullscreen/meeting app, screen locked). Each owner
+   * sets/clears only its own bit; reconcile() is the single place that actually
+   * pauses or resumes, so one owner can never resume what another paused. */
+  guint              pause_reasons;           /* bitmask of PAUSE_REASON_* */
+  guint              countdown_paused_by_us : 1; /* we (not another caller) paused it */
   guint              prebreak_notified : 1;   /* pre-break notice already shown this round */
   guint              prebreak_timeout_id;     /* legacy auto-hide source id (kept for cleanup) */
   guint              skip_disable_timeout_id; /* source id to re-enable skip/postpone */
@@ -218,10 +243,6 @@ static void           time_out_auto_resume_toggled                (GtkToggleButt
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_display_time_toggled               (GtkToggleButton   *toggle_button,
                                                                    TimeOutPlugin     *time_out);
-static void           time_out_display_seconds_toggled            (GtkToggleButton   *toggle_button,
-                                                                   TimeOutPlugin     *time_out);
-static void           time_out_display_hours_toggled              (GtkToggleButton   *toggle_button,
-                                                                   TimeOutPlugin     *time_);
 static void           time_out_display_icon_toggled               (GtkToggleButton   *toggle_button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_load_settings                      (TimeOutPlugin     *time_out);
@@ -275,6 +296,14 @@ static gboolean       time_out_rebuild_configure_for_language    (gpointer      
 static void           time_out_display_reminder_toggled          (GtkToggleButton   *button,
                                                                    TimeOutPlugin     *time_out);
 static gboolean       time_out_check_idle                         (gpointer           user_data);
+static void           time_out_reconcile_pause                    (TimeOutPlugin     *time_out);
+static void           time_out_focus_toggled                      (GtkToggleButton   *toggle_button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_focus_option_toggled               (GtkToggleButton   *toggle_button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_focus_app_list_changed             (GtkEntry          *entry,
+                                                                   TimeOutPlugin     *time_out);
+static gboolean       time_out_is_screen_busy                     (gpointer           user_data);
 static void           time_out_show_prebreak_notice               (TimeOutPlugin     *time_out);
 static void           time_out_dismiss_prebreak                   (TimeOutPlugin     *time_out);
 static void           time_out_prebreak_postpone_clicked          (GtkButton         *button,
@@ -435,36 +464,24 @@ time_out_label_set_text_if_changed (GtkWidget  *label,
     gtk_label_set_text (GTK_LABEL (label), text);
 }
 
-/* Format a remaining time for the narrow panel label. The shared formatter
- * below falls back to "minutes:seconds" unless hours are explicitly enabled,
- * which turns a 24 hour reminder into "1439:39" -- arithmetically correct but
- * unreadable. Anything of an hour or more therefore switches to h:mm:ss on its
- * own, so the panel never shows a four-digit minute count. */
+/* Format a remaining time for the narrow panel label. Seconds are always
+ * shown now: the old "display seconds" switch only affected the reminder and
+ * confusingly left the break's sub-minute display inconsistent. The format is
+ * always h:mm:ss -- even below an hour it reads "0:08:12" rather than "8:12" --
+ * so both panel groups look the same and a 24 hour reminder never degenerates
+ * into the unreadable "1439:39". */
 static gchar *
-time_out_format_panel_remaining (gint     seconds_remaining,
-                                 gboolean display_seconds)
+time_out_format_panel_remaining (gint seconds_remaining)
 {
   gint hours, minutes, secs;
 
   if (seconds_remaining < 0)
     seconds_remaining = 0;
 
-  if (seconds_remaining >= 3600)
-    {
-      hours = seconds_remaining / 3600;
-      minutes = (seconds_remaining % 3600) / 60;
-      secs = seconds_remaining % 60;
-      if (display_seconds)
-        return g_strdup_printf ("%02d:%02d:%02d", hours, minutes, secs);
-      return g_strdup_printf ("%02d:%02d", hours, minutes);
-    }
-
-  {
-    GString *s = time_out_countdown_seconds_to_string (seconds_remaining,
-                                                       display_seconds,
-                                                       TRUE, TRUE);
-    return g_string_free (s, FALSE);
-  }
+  hours = seconds_remaining / 3600;
+  minutes = (seconds_remaining % 3600) / 60;
+  secs = seconds_remaining % 60;
+  return g_strdup_printf ("%02d:%02d:%02d", hours, minutes, secs);
 }
 
 /* Write the break group's label for a given remaining time, honouring the
@@ -478,8 +495,7 @@ time_out_update_panel_time_label (TimeOutPlugin *time_out,
 
   if (time_out->break_countdown_mode)
     {
-      gchar *text = time_out_format_panel_remaining (seconds_remaining,
-                                                     time_out->display_seconds);
+      gchar *text = time_out_format_panel_remaining (seconds_remaining);
       time_out_label_set_text_if_changed (time_out->time_label, text);
       g_free (text);
     }
@@ -553,8 +569,7 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
     }
   else
     {
-      gchar *text = time_out_format_panel_remaining (remaining,
-                                                     time_out->display_seconds);
+      gchar *text = time_out_format_panel_remaining (remaining);
       time_out_label_set_text_if_changed (time_out->reminder_label, text);
       g_free (text);
     }
@@ -571,7 +586,7 @@ time_out_refresh_reminder_display (TimeOutPlugin *time_out)
 
     if (time_out->reminder_countdown_mode)
       {
-        gchar *left = time_out_format_panel_remaining (remaining, TRUE);
+        gchar *left = time_out_format_panel_remaining (remaining);
         hint = g_strdup_printf (_("%s - %s left"),
                                 chronoguard_alarm_get_name (alarm), left);
         g_free (left);
@@ -622,6 +637,11 @@ time_out_new (XfcePanelPlugin *plugin)
   /* Enhanced settings defaults (overridden by load_settings) */
   time_out->idle_detection = DEFAULT_IDLE_DETECTION;
   time_out->idle_threshold_seconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
+  time_out->focus_detection = TRUE;
+  time_out->focus_detect_fullscreen = TRUE;
+  time_out->focus_detect_apps = TRUE;
+  time_out->focus_detect_screen_lock = TRUE;
+  time_out->focus_app_list = NULL;
   time_out->prebreak_seconds = DEFAULT_PREBREAK_SECONDS;
   time_out->strict_mode = DEFAULT_STRICT_MODE;
   time_out->break_action = DEFAULT_BREAK_ACTION;
@@ -645,7 +665,8 @@ time_out_new (XfcePanelPlugin *plugin)
   time_out->reminder_update_id = 0;
   time_out->reminder_icon = NULL;
   time_out->reminder_label = NULL;
-  time_out->idle_paused = FALSE;
+  time_out->pause_reasons = 0;
+  time_out->countdown_paused_by_us = FALSE;
   time_out->prebreak_notified = FALSE;
   time_out->prebreak_timeout_id = 0;
   time_out->skip_disable_timeout_id = 0;
@@ -766,11 +787,13 @@ time_out_free (XfcePanelPlugin *plugin,
   /* Destroy lock screen */
   g_object_unref (time_out->lock_screen);
 
-  /* Close the X11 display used for idle detection */
+  /* Close the X11 display used for idle / focus detection */
   time_out_idle_shutdown ();
+  chronoguard_focus_shutdown ();
 
   /* Free enhanced settings */
   g_free (time_out->break_image_path);
+  g_free (time_out->focus_app_list);
 
   /* Destroy the plugin widgets */
   gtk_widget_destroy (time_out->hvbox);
@@ -799,9 +822,23 @@ time_out_construct (XfcePanelPlugin *plugin)
   /* Load the settings */
   time_out_load_settings (time_out);
 
-  /* Hide the time label if settings says so */
-  if (!time_out->display_time)
-    gtk_widget_hide (time_out->time_label);
+  /* Let the reminder engine ask us whether the screen is busy at fire time,
+   * so notifications can go to the notification area during a presentation. */
+  chronoguard_alarm_engine_set_busy_check (time_out->alarm_engine,
+                                           time_out_is_screen_busy, time_out);
+
+  /* Apply the display switches after loading. The reminder group combines its
+   * own switch with the global icon/time ones, so all three must be honoured
+   * here or a saved "time hidden" setting would come back visible. */
+  gtk_widget_set_visible (time_out->time_label, time_out->display_time);
+  if (time_out->panel_icon != NULL)
+    gtk_widget_set_visible (time_out->panel_icon, time_out->display_icon);
+  if (time_out->reminder_icon != NULL)
+    gtk_widget_set_visible (time_out->reminder_icon,
+                            time_out->display_reminder && time_out->display_icon);
+  if (time_out->reminder_label != NULL)
+    gtk_widget_set_visible (time_out->reminder_label,
+                            time_out->display_reminder && time_out->display_time);
 
   /* Add the event box to the panel */
   gtk_container_add (GTK_CONTAINER (plugin), time_out->ebox);
@@ -1101,6 +1138,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   GtkWidget *checkbutton;
   GtkWidget *filebutton;
   GtkWidget *sep;
+  GtkWidget *entry;
   GtkWidget *resume_check;
   GtkWidget *resume_label;
 
@@ -1167,21 +1205,11 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
   gtk_widget_show (checkbutton);
 
-  checkbutton = gtk_check_button_new_with_label (_("Display remaining time in the panel"));
+  /* One switch for the panel's time text. Checked = h:mm:ss with seconds
+   * always shown; unchecked = the group shows only its icon. */
+  checkbutton = gtk_check_button_new_with_label (_("Display time"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_time);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_time_toggled), time_out);
-  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
-  gtk_widget_show (checkbutton);
-
-  checkbutton = gtk_check_button_new_with_label (_("Display hours"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_hours);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_hours_toggled), time_out);
-  gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
-  gtk_widget_show (checkbutton);
-
-  checkbutton = gtk_check_button_new_with_label (_("Display seconds"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->display_seconds);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_display_seconds_toggled), time_out);
   gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
   gtk_widget_show (checkbutton);
 
@@ -1506,6 +1534,72 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_widget_set_sensitive (spin, time_out->auto_resume &&
                                   time_out->resume_screensaver);
 
+  /* --- Busy screen detection: pause the break countdown during fullscreen
+   * video, meetings, screen sharing, presentations and screen lock. --- */
+  framebox = xfce_gtk_frame_box_new (_("Busy screen detection"), &bin);
+  gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
+  gtk_widget_show (framebox);
+
+  grid = gtk_grid_new ();
+  gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
+  gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+  gtk_container_add (GTK_CONTAINER (bin), grid);
+  gtk_widget_show (grid);
+
+  checkbutton = gtk_check_button_new_with_label (
+      _("Pause the break countdown during busy screens"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->focus_detection);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_focus_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 0, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (_("Fullscreen windows"));
+  g_object_set_data (G_OBJECT (checkbutton), "focus-option", GINT_TO_POINTER (0));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->focus_detect_fullscreen);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_focus_option_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 1, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (
+      _("Meeting / media applications"));
+  g_object_set_data (G_OBJECT (checkbutton), "focus-option", GINT_TO_POINTER (1));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->focus_detect_apps);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_focus_option_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 2, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (_("Screen saver / lock screen"));
+  g_object_set_data (G_OBJECT (checkbutton), "focus-option", GINT_TO_POINTER (2));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->focus_detect_screen_lock);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_focus_option_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 3, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  label = gtk_label_new (_("Application names (comma separated):"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 4, 2, 1);
+  gtk_widget_show (label);
+
+  entry = gtk_entry_new ();
+  gtk_entry_set_text (GTK_ENTRY (entry),
+                      time_out->focus_app_list != NULL ? time_out->focus_app_list : "");
+  gtk_widget_set_tooltip_text (
+      entry, _("Matched against the window class, case-insensitively."));
+  g_signal_connect (entry, "changed",
+                    G_CALLBACK (time_out_focus_app_list_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), entry, 0, 5, 2, 1);
+  gtk_widget_set_hexpand (entry, TRUE);
+  gtk_widget_show (entry);
+
   /* ============================================================
    * Tab 3: Timed reminders (alarm engine UI)
    * ============================================================ */
@@ -1751,12 +1845,12 @@ time_out_idle_detection_toggled (GtkToggleButton *toggle_button,
 
   time_out->idle_detection = gtk_toggle_button_get_active (toggle_button);
 
-  /* If disabled while paused due to idle, bring the timer back */
-  if (!time_out->idle_detection && time_out->idle_paused)
+  /* Dropping the idle source must not resume a pause owned by busy-screen
+   * detection: clear only our bit and let the arbiter decide. */
+  if (!time_out->idle_detection)
     {
-      time_out->idle_paused = FALSE;
-      if (time_out->enabled)
-        time_out_countdown_resume (time_out->break_countdown);
+      time_out->pause_reasons &= ~PAUSE_REASON_IDLE;
+      time_out_reconcile_pause (time_out);
     }
 
   time_out_save_settings (time_out);
@@ -1772,6 +1866,64 @@ time_out_strict_mode_toggled (GtkToggleButton *toggle_button,
 
   time_out->strict_mode = gtk_toggle_button_get_active (toggle_button);
 
+  time_out_save_settings (time_out);
+}
+
+/* Busy-screen detection switches. Each clears only the FOCUS bit so an idle
+ * pause survives; a full disable re-evaluates immediately via reconcile(). */
+static void
+time_out_focus_toggled (GtkToggleButton *toggle_button,
+                        TimeOutPlugin   *time_out)
+{
+  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->focus_detection = gtk_toggle_button_get_active (toggle_button);
+  if (!time_out->focus_detection)
+    {
+      time_out->pause_reasons &= ~PAUSE_REASON_FOCUS;
+      time_out_reconcile_pause (time_out);
+    }
+  time_out_save_settings (time_out);
+}
+
+static void
+time_out_focus_option_toggled (GtkToggleButton *toggle_button,
+                               TimeOutPlugin   *time_out)
+{
+  /* Which sub-source this checkbox controls is stored on the widget. */
+  gint which;
+
+  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
+  g_return_if_fail (time_out != NULL);
+
+  which = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (toggle_button),
+                                              "focus-option"));
+  switch (which)
+    {
+    case 0:
+      time_out->focus_detect_fullscreen = gtk_toggle_button_get_active (toggle_button);
+      break;
+    case 1:
+      time_out->focus_detect_apps = gtk_toggle_button_get_active (toggle_button);
+      break;
+    case 2:
+      time_out->focus_detect_screen_lock = gtk_toggle_button_get_active (toggle_button);
+      break;
+    default:
+      return;
+    }
+
+  /* Detection itself runs on the one-second tick; only persist the choice. */
+  time_out_save_settings (time_out);
+}
+
+static void
+time_out_focus_app_list_changed (GtkEntry     *entry,
+                                 TimeOutPlugin *time_out)
+{
+  g_free (time_out->focus_app_list);
+  time_out->focus_app_list = g_strdup (gtk_entry_get_text (entry));
   time_out_save_settings (time_out);
 }
 
@@ -2069,12 +2221,14 @@ time_out_display_reminder_toggled (GtkToggleButton *button,
   active = gtk_toggle_button_get_active (button);
   time_out->display_reminder = active;
 
+  /* The group's visibility combines the per-group switch with the global
+   * icon/time switches in the Display tab. */
   if (time_out->reminder_icon != NULL)
-    gtk_widget_set_visible (time_out->reminder_icon, active);
+    gtk_widget_set_visible (time_out->reminder_icon, active && time_out->display_icon);
   if (time_out->reminder_label != NULL)
     {
-      gtk_widget_set_visible (time_out->reminder_label, active);
-      if (active)
+      gtk_widget_set_visible (time_out->reminder_label, active && time_out->display_time);
+      if (active && time_out->display_time)
         time_out_refresh_reminder_display (time_out);
       else
         gtk_label_set_text (GTK_LABEL (time_out->reminder_label), "");
@@ -2136,58 +2290,39 @@ time_out_break_window_language_changed (GtkComboBox   *combo,
 
 
 
+/* Show or hide both panel groups' time text. The switch owns the whole panel
+ * now, so the "icon and time cannot both be hidden" note refers to exactly
+ * these two switches. The reminder group still obeys display_reminder: when
+ * that is off the group is gone entirely, so its label stays hidden. */
 static void
 time_out_display_time_toggled (GtkToggleButton *toggle_button,
                                TimeOutPlugin   *time_out)
 {
+  gboolean active;
+
   g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
   g_return_if_fail (time_out != NULL);
 
-  /* Set display time attribute */
-  time_out->display_time = gtk_toggle_button_get_active (toggle_button);
+  active = gtk_toggle_button_get_active (toggle_button);
 
-  /* Hide or display the time label */
-  if (time_out->display_time) 
-    gtk_widget_show (time_out->time_label);
-  else if (time_out->display_icon)
-    gtk_widget_hide (time_out->time_label);
-  else
+  if (!active && !time_out->display_icon)
     {
-      gtk_toggle_button_set_active(toggle_button, TRUE);
+      /* Keep at least one of icon/time visible. */
+      gtk_toggle_button_set_active (toggle_button, TRUE);
+      return;
     }
 
-  time_out_save_settings (time_out);
-}
+  time_out->display_time = active;
 
+  if (time_out->time_label != NULL)
+    gtk_widget_set_visible (time_out->time_label, active);
+  if (time_out->reminder_label != NULL)
+    gtk_widget_set_visible (time_out->reminder_label,
+                            active && time_out->display_reminder);
 
+  if (active)
+    time_out_refresh_reminder_display (time_out);
 
-static void 
-time_out_display_seconds_toggled (GtkToggleButton *toggle_button,
-                                  TimeOutPlugin   *time_out)
-{
-  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
-  g_return_if_fail (time_out != NULL);
-
-  /* Set display seconds attribute */
-  time_out->display_seconds = gtk_toggle_button_get_active (toggle_button);
-
-  /* Every settings handler persists right away. Relying on the dialog's own
-   * response handler is not enough: the value lives in memory only until then,
-   * so closing the panel or a crash silently discarded it. */
-  time_out_save_settings (time_out);
-}
-
-
-
-static void 
-time_out_display_hours_toggled (GtkToggleButton *toggle_button,
-                                TimeOutPlugin   *time_out)
-{
-  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
-  g_return_if_fail (time_out != NULL);
-
-  /* Set display hours attribute */
-  time_out->display_hours = gtk_toggle_button_get_active (toggle_button);
   time_out_save_settings (time_out);
 }
 
@@ -2197,19 +2332,27 @@ static void
 time_out_display_icon_toggled (GtkToggleButton *toggle_button,
                                TimeOutPlugin   *time_out)
 {
+  gboolean active;
+
   g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
   g_return_if_fail (time_out != NULL);
 
-  /* Set display icon attribute */
-  time_out->display_icon = gtk_toggle_button_get_active (toggle_button);
+  active = gtk_toggle_button_get_active (toggle_button);
 
-  /* Hide or display the panel icon */
-  if (time_out->display_icon)
-    gtk_widget_show (time_out->panel_icon);
-  else if (time_out->display_time)
-    gtk_widget_hide (time_out->panel_icon);
-  else
-    gtk_toggle_button_set_active(toggle_button, TRUE);
+  if (!active && !time_out->display_time)
+    {
+      /* Mirror of the time switch: never leave the panel blank. */
+      gtk_toggle_button_set_active (toggle_button, TRUE);
+      return;
+    }
+
+  time_out->display_icon = active;
+
+  if (time_out->panel_icon != NULL)
+    gtk_widget_set_visible (time_out->panel_icon, active);
+  if (time_out->reminder_icon != NULL)
+    gtk_widget_set_visible (time_out->reminder_icon,
+                            active && time_out->display_reminder);
 
   time_out_save_settings (time_out);
 }
@@ -2227,8 +2370,6 @@ time_out_load_settings (TimeOutPlugin *time_out)
   gint     lock_countdown_seconds = DEFAULT_LOCK_COUNTDOWN_SECONDS;
   gint     postpone_countdown_seconds = DEFAULT_POSTPONE_COUNTDOWN_SECONDS;
   gboolean enabled = DEFAULT_ENABLED;
-  gboolean display_seconds = DEFAULT_DISPLAY_SECONDS;
-  gboolean display_hours = DEFAULT_DISPLAY_HOURS;
   gboolean display_time = DEFAULT_DISPLAY_TIME;
   gboolean display_icon = DEFAULT_DISPLAY_ICON;
   gboolean allow_postpone = DEFAULT_ALLOW_POSTPONE;
@@ -2236,6 +2377,11 @@ time_out_load_settings (TimeOutPlugin *time_out)
 
   /* Enhanced settings */
   gboolean idle_detection = DEFAULT_IDLE_DETECTION;
+  gboolean focus_detection = DEFAULT_FOCUS_DETECTION;
+  gboolean focus_detect_fullscreen = DEFAULT_FOCUS_DETECT_FULLSCREEN;
+  gboolean focus_detect_apps = DEFAULT_FOCUS_DETECT_APPS;
+  gboolean focus_detect_lock = DEFAULT_FOCUS_DETECT_LOCK;
+  gchar   *focus_app_list = NULL;
   gboolean strict_mode = DEFAULT_STRICT_MODE;
   gint     idle_threshold_seconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
   gint     prebreak_seconds = DEFAULT_PREBREAK_SECONDS;
@@ -2284,8 +2430,9 @@ time_out_load_settings (TimeOutPlugin *time_out)
           lock_countdown_seconds = xfce_rc_read_int_entry (rc, "chronoguard-lock-countdown-seconds", lock_countdown_seconds);
           postpone_countdown_seconds = xfce_rc_read_int_entry (rc, "chronoguard-postpone-countdown-seconds", postpone_countdown_seconds);
           enabled = xfce_rc_read_bool_entry (rc, "chronoguard-enabled", enabled);
-          display_seconds = xfce_rc_read_bool_entry (rc, "chronoguard-display-seconds", display_seconds);
-          display_hours = xfce_rc_read_bool_entry (rc, "chronoguard-display-hours", display_hours);
+          /* display-time used to mean "show the remaining time"; it now owns
+           * the whole panel time text (h:mm:ss, seconds always shown). The two
+           * old keys are obsolete: seconds and hours are no longer optional. */
           display_time = xfce_rc_read_bool_entry (rc, "chronoguard-display-time", display_time);
           display_icon = xfce_rc_read_bool_entry (rc, "chronoguard-display-icon", display_icon);
           allow_postpone = xfce_rc_read_bool_entry (rc, "chronoguard-allow-postpone", allow_postpone);
@@ -2293,6 +2440,11 @@ time_out_load_settings (TimeOutPlugin *time_out)
 
           /* Enhanced settings */
           idle_detection = xfce_rc_read_bool_entry (rc, "chronoguard-idle-detection", idle_detection);
+          focus_detection = xfce_rc_read_bool_entry (rc, "chronoguard-focus-detection", focus_detection);
+          focus_detect_fullscreen = xfce_rc_read_bool_entry (rc, "chronoguard-focus-detect-fullscreen", focus_detect_fullscreen);
+          focus_detect_apps = xfce_rc_read_bool_entry (rc, "chronoguard-focus-detect-apps", focus_detect_apps);
+          focus_detect_lock = xfce_rc_read_bool_entry (rc, "chronoguard-focus-detect-lock", focus_detect_lock);
+          focus_app_list = g_strdup (xfce_rc_read_entry (rc, "chronoguard-focus-app-list", ""));
           strict_mode = xfce_rc_read_bool_entry (rc, "chronoguard-strict-mode", strict_mode);
           idle_threshold_seconds = xfce_rc_read_int_entry (rc, "chronoguard-idle-threshold-seconds", idle_threshold_seconds);
           prebreak_seconds = xfce_rc_read_int_entry (rc, "chronoguard-prebreak-seconds", prebreak_seconds);
@@ -2330,8 +2482,6 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->lock_countdown_seconds = lock_countdown_seconds;
   time_out->postpone_countdown_seconds = postpone_countdown_seconds;
   time_out->enabled = enabled;
-  time_out->display_seconds = display_seconds;
-  time_out->display_hours = display_hours;
   time_out->display_time = display_time;
   time_out->display_icon = display_icon;
   time_out->allow_postpone = allow_postpone;
@@ -2339,6 +2489,19 @@ time_out_load_settings (TimeOutPlugin *time_out)
 
   /* Enhanced settings */
   time_out->idle_detection = idle_detection;
+  time_out->focus_detection = focus_detection;
+  time_out->focus_detect_fullscreen = focus_detect_fullscreen;
+  time_out->focus_detect_apps = focus_detect_apps;
+  time_out->focus_detect_screen_lock = focus_detect_lock;
+  g_free (time_out->focus_app_list);
+  /* Keep the editable list in sync with the built-in defaults: a new default
+   * app should take effect for existing users who never touched the list. */
+  if (focus_app_list != NULL && *focus_app_list == '\0')
+    {
+      g_free (focus_app_list);
+      focus_app_list = g_strdup (chronoguard_focus_default_list ());
+    }
+  time_out->focus_app_list = focus_app_list;
   time_out->strict_mode = strict_mode;
   time_out->idle_threshold_seconds = idle_threshold_seconds;
   time_out->prebreak_seconds = prebreak_seconds;
@@ -2432,15 +2595,24 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_int_entry (rc, "chronoguard-lock-countdown-seconds", time_out->lock_countdown_seconds);
           xfce_rc_write_int_entry (rc, "chronoguard-postpone-countdown-seconds", time_out->postpone_countdown_seconds);
           xfce_rc_write_bool_entry (rc, "chronoguard-enabled", time_out->enabled);
-          xfce_rc_write_bool_entry (rc, "chronoguard-display-seconds", time_out->display_seconds);
-          xfce_rc_write_bool_entry (rc, "chronoguard-display-hours", time_out->display_hours);
           xfce_rc_write_bool_entry (rc, "chronoguard-display-time", time_out->display_time);
+          /* Retire the two switches that used to live here. Leaving stale keys
+           * in the rc file is harmless to this build but confusing to anyone
+           * who opens it, so remove them on the first save after upgrading. */
+          xfce_rc_delete_entry (rc, "chronoguard-display-seconds", FALSE);
+          xfce_rc_delete_entry (rc, "chronoguard-display-hours", FALSE);
           xfce_rc_write_bool_entry (rc, "chronoguard-display-icon", time_out->display_icon);
           xfce_rc_write_bool_entry (rc, "chronoguard-allow-postpone", time_out->allow_postpone);
           xfce_rc_write_bool_entry (rc, "chronoguard-auto-resume", time_out->auto_resume);
 
           /* Enhanced settings */
           xfce_rc_write_bool_entry (rc, "chronoguard-idle-detection", time_out->idle_detection);
+          xfce_rc_write_bool_entry (rc, "chronoguard-focus-detection", time_out->focus_detection);
+          xfce_rc_write_bool_entry (rc, "chronoguard-focus-detect-fullscreen", time_out->focus_detect_fullscreen);
+          xfce_rc_write_bool_entry (rc, "chronoguard-focus-detect-apps", time_out->focus_detect_apps);
+          xfce_rc_write_bool_entry (rc, "chronoguard-focus-detect-lock", time_out->focus_detect_screen_lock);
+          xfce_rc_write_entry (rc, "chronoguard-focus-app-list",
+                               time_out->focus_app_list != NULL ? time_out->focus_app_list : "");
           xfce_rc_write_bool_entry (rc, "chronoguard-strict-mode", time_out->strict_mode);
           xfce_rc_write_int_entry (rc, "chronoguard-idle-threshold-seconds", time_out->idle_threshold_seconds);
           xfce_rc_write_int_entry (rc, "chronoguard-prebreak-seconds", time_out->prebreak_seconds);
@@ -2478,44 +2650,115 @@ time_out_save_settings (TimeOutPlugin *time_out)
 
 
 
+/* Single place that turns pause_reasons into an actual pause/resume of the
+ * break countdown. Keeping this in one function is what makes the idle and
+ * focus sources independent: neither can resume a pause it does not own. */
+static void
+time_out_reconcile_pause (TimeOutPlugin *time_out)
+{
+  TimeOutCountdown *countdown;
+  gboolean          should_pause;
+
+  g_return_if_fail (time_out != NULL);
+  countdown = time_out->break_countdown;
+  if (countdown == NULL)
+    return;
+
+  should_pause = time_out->pause_reasons != 0;
+
+  if (should_pause)
+    {
+      if (!time_out->countdown_paused_by_us &&
+          time_out_countdown_get_running (countdown))
+        {
+          time_out_countdown_pause (countdown);
+          time_out->countdown_paused_by_us = TRUE;
+        }
+
+      if (time_out->pause_reasons & PAUSE_REASON_FOCUS)
+        time_out_set_break_tooltip (time_out, _("Paused (busy screen)"));
+      else
+        time_out_set_break_tooltip (time_out, _("Paused (idle)"));
+    }
+  else if (time_out->countdown_paused_by_us)
+    {
+      /* Only resume a pause that we ourselves applied. */
+      if (time_out_countdown_get_paused (countdown))
+        time_out_countdown_resume (countdown);
+      time_out->countdown_paused_by_us = FALSE;
+      time_out_set_break_tooltip (time_out, NULL);
+    }
+}
+
+/* One-second tick for everything that can hold the break countdown. It only
+ * sets/clears bits and then hands off to reconcile(); the previous version
+ * mixed idle handling into this callback and used one boolean, so a focus
+ * pause would have been undone the moment the user moved the mouse. */
 static gboolean
 time_out_check_idle (gpointer user_data)
 {
   TimeOutPlugin *time_out = user_data;
   gint           idle_seconds;
+  guint          old_reasons;
 
   g_return_val_if_fail (time_out != NULL, TRUE);
 
-  /* Nothing to do if disabled, configured off, or a break is in progress */
-  if (!time_out->enabled || !time_out->idle_detection)
+  if (!time_out->enabled)
     return TRUE;
 
-  if (!time_out_countdown_get_running (time_out->break_countdown) &&
-      !time_out->idle_paused)
-    return TRUE;
+  old_reasons = time_out->pause_reasons;
 
-  idle_seconds = time_out_idle_get_seconds ();
-
-  if (idle_seconds >= time_out->idle_threshold_seconds)
+  /* Idle source */
+  if (time_out->idle_detection)
     {
-      /* User is away: pause the countdown once */
-      if (time_out_countdown_get_running (time_out->break_countdown))
-        {
-          time_out_countdown_pause (time_out->break_countdown);
-          time_out->idle_paused = TRUE;
-          time_out_set_break_tooltip (time_out, _("Paused (idle)"));
-          DBG ("idle for %d seconds, pausing break countdown", idle_seconds);
-        }
+      idle_seconds = time_out_idle_get_seconds ();
+      if (idle_seconds >= time_out->idle_threshold_seconds)
+        time_out->pause_reasons |= PAUSE_REASON_IDLE;
+      else
+        time_out->pause_reasons &= ~PAUSE_REASON_IDLE;
     }
-  else if (time_out->idle_paused)
+  else
+    time_out->pause_reasons &= ~PAUSE_REASON_IDLE;
+
+  /* Busy-screen source: fullscreen window, meeting/media app, or lock screen */
+  if (time_out->focus_detection &&
+      chronoguard_focus_is_busy (time_out->focus_app_list,
+                                 time_out->focus_detect_fullscreen,
+                                 time_out->focus_detect_apps,
+                                 time_out->focus_detect_screen_lock))
+    time_out->pause_reasons |= PAUSE_REASON_FOCUS;
+  else
+    time_out->pause_reasons &= ~PAUSE_REASON_FOCUS;
+
+  if (time_out->pause_reasons != old_reasons)
     {
-      /* User is back: resume the countdown */
-      time_out->idle_paused = FALSE;
-      time_out_countdown_resume (time_out->break_countdown);
-      DBG ("user back, resuming break countdown");
+      DBG ("pause reasons changed 0x%x -> 0x%x", old_reasons,
+           time_out->pause_reasons);
+      time_out_reconcile_pause (time_out);
     }
 
   return TRUE;
+}
+
+/* Injected into the alarm engine: report whether the screen is currently
+ * busy so a fired reminder can use a transient notification instead of a
+ * centre-screen dialog. Detection follows the same switches as the countdown
+ * pause, but does not require the master focus_detection switch -- a user may
+ * want quiet notifications even while letting the countdown run. */
+static gboolean
+time_out_is_screen_busy (gpointer user_data)
+{
+  TimeOutPlugin *time_out = user_data;
+
+  g_return_val_if_fail (time_out != NULL, FALSE);
+
+  if (!time_out->focus_detection)
+    return FALSE;
+
+  return chronoguard_focus_is_busy (time_out->focus_app_list,
+                                    time_out->focus_detect_fullscreen,
+                                    time_out->focus_detect_apps,
+                                    time_out->focus_detect_screen_lock);
 }
 
 
@@ -2659,7 +2902,10 @@ time_out_prebreak_postpone_clicked (GtkButton     *button,
   /* Dismiss the notice and restart the break timer after the configured
    * postpone period (same value used by the in-break "postpone" button). */
   time_out_dismiss_prebreak (time_out);
-  time_out->idle_paused = FALSE;
+  /* Fresh round: forget any held pause. The countdown is stopped and
+   * restarted below, so no reconcile() call is needed here. */
+  time_out->pause_reasons = 0;
+  time_out->countdown_paused_by_us = FALSE;
   time_out->prebreak_notified = FALSE;
   time_out_countdown_stop (time_out->break_countdown);
   time_out_start_break_countdown (time_out, time_out->postpone_countdown_seconds);
@@ -2674,7 +2920,10 @@ time_out_prebreak_skip_clicked (GtkButton     *button,
 
   /* Skip this break entirely and begin a fresh full work interval. */
   time_out_dismiss_prebreak (time_out);
-  time_out->idle_paused = FALSE;
+  /* Fresh round: forget any held pause. The countdown is stopped and
+   * restarted below, so no reconcile() call is needed here. */
+  time_out->pause_reasons = 0;
+  time_out->countdown_paused_by_us = FALSE;
   time_out->prebreak_notified = FALSE;
   time_out_countdown_stop (time_out->break_countdown);
   time_out_start_break_countdown (time_out, time_out->break_countdown_seconds);
@@ -2689,7 +2938,8 @@ time_out_prebreak_start_clicked (GtkButton     *button,
 
   /* Start the break right away. */
   time_out_dismiss_prebreak (time_out);
-  time_out->idle_paused = FALSE;
+  time_out->pause_reasons = 0;
+  time_out->countdown_paused_by_us = FALSE;
   time_out_countdown_stop (time_out->break_countdown);
   time_out_start_lock_countdown (time_out);
 }
@@ -2789,15 +3039,31 @@ time_out_start_break_countdown (TimeOutPlugin *time_out,
   if (G_UNLIKELY (!time_out->enabled))
     return;
 
-  /* Each new round gets a fresh pre-break notice */
-  if (!time_out->idle_paused)
+  /* Each new round gets a fresh pre-break notice, unless a pause source is
+   * still holding the countdown (then this is a resume, not a new round). */
+  if (time_out->pause_reasons == 0)
     time_out->prebreak_notified = FALSE;
 
-  /* Resume the countdown if it is paused, otherwise start it */
+  /* Resume the countdown if it is paused, otherwise start it. If a busy-screen
+   * or idle reason is active, leave it paused and remember we own the pause so
+   * the arbiter can resume it once the scene is over. */
   if (G_UNLIKELY (time_out_countdown_get_paused (time_out->break_countdown)))
-    time_out_countdown_resume (time_out->break_countdown);
+    {
+      if (time_out->pause_reasons == 0)
+        {
+          time_out->countdown_paused_by_us = FALSE;
+          time_out_countdown_resume (time_out->break_countdown);
+        }
+    }
   else
-    time_out_countdown_start (time_out->break_countdown, seconds);
+    {
+      time_out_countdown_start (time_out->break_countdown, seconds);
+      if (time_out->pause_reasons != 0)
+        {
+          time_out_countdown_pause (time_out->break_countdown);
+          time_out->countdown_paused_by_us = TRUE;
+        }
+    }
 }
 
 
@@ -3126,8 +3392,10 @@ time_out_lock_countdown_update (TimeOutCountdown *countdown,
     }
 
   /* Update lock screen */
-  time_out_lock_screen_set_display_seconds (time_out->lock_screen, time_out->display_seconds);
-  time_out_lock_screen_set_display_hours (time_out->lock_screen, time_out->display_hours);
+  /* The break window always shows h:mm:ss now -- seconds and hours are not
+   * optional since the panel's "Display time" switch took over. */
+  time_out_lock_screen_set_display_seconds (time_out->lock_screen, TRUE);
+  time_out_lock_screen_set_display_hours (time_out->lock_screen, TRUE);
   time_out_lock_screen_set_remaining (time_out->lock_screen, seconds_remaining);
 }
 
