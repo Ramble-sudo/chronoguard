@@ -1,3 +1,46 @@
+2.1.1 (2026-12-13)
+=====
+The idle threshold is no longer bypassed by the screensaver, and the break
+actions that were supposed to cover the screen now actually do.
+
+Setting the idle threshold to 15 minutes still paused the countdown after five.
+The threshold itself was correct; the pause came from the busy-screen path,
+which had no threshold of its own and treated "a screensaver is covering the
+screen" as a busy state. Because a screensaver starts on the system's own idle
+timeout (five minutes on a stock XFCE), it fired first and the configured
+threshold was never reached. A covered screen is not busy - it is only ever a
+consequence of being away - so it is now judged by the idle threshold the user
+actually set. Fullscreen windows, meeting applications and playing audio keep
+their own pause reason, since none of them can happen without someone present.
+
+"Start screensaver" did nothing: xset s activate only flips the X blanking bit
+and never starts the daemon. It now asks the screensaver over D-Bus first and
+falls back to xset only when no service answers. Real locks went undetected for
+the same reason in reverse - the X11 state stays 0 after a lock while the
+daemon reports active - so lock detection now asks the daemon too.
+
+A break can now run a shell command, in addition to whatever action is
+selected, so a video can play while a script dims the desk lamp. Choosing
+"Nothing" runs the command alone and ends the break by itself. The command is
+not waited on and its output is discarded, and a command that fails does not
+affect the break.
+
+Every debug log line used to compile to nothing (DBG comes from libxfce4util
+and is a no-op without -DDEBUG, and g_debug folds away under structured
+logging), which made "is my setting being used" impossible to answer. Logging
+now goes through the plugin's own macro, so G_MESSAGES_DEBUG=chronoguard shows
+the loaded settings, every pause transition and every break command.
+
+tools/diag-pause reports once a second which of the pause sources is true,
+using the plugin's own detection code and the installed rc file. It exists
+because this round's first bug could not be diagnosed from the panel alone:
+"the numbers stopped" looks identical whichever source fired.
+
+No rc key was removed or renamed. The "Screen saver / lock screen" switch is
+kept for configuration compatibility but no longer contributes a pause reason
+of its own; its tooltip now says so.
+
+
 2.1.0 (2026-12-12)
 =====
 Calendar schedules, quiet notifications on busy screens, and a simpler Display tab.
