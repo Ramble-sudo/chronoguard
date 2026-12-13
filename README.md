@@ -151,6 +151,35 @@ xfce4-panel -r
 
 配置项全部即时写盘：每个选项回调改完值立刻保存，同时插件响应面板的 `save` 信号（注销、保存会话、重启面板时触发），所以中途断电或崩溃不会丢掉刚改的设置。
 
+## 排查：倒计时为什么暂停
+
+插件暂停倒计时有两类原因，界面上都表现为「数字不动了」，但根因完全不同：
+
+| 暂停原因 | 判定条件 | 面板提示 |
+|---|---|---|
+| 空闲 | `idle >= chronoguard-idle-threshold-seconds` | 「已暂停（空闲）」 |
+| 忙碌屏幕 | 全屏窗口 / 名单应用 / 屏保锁屏 / 音视频播放中，任一命中 | 「已暂停（忙碌屏幕）」 |
+
+`tools/` 下有一个诊断程序，直接复用插件自己的检测代码，每秒打印全部输入和最终判定：
+
+```sh
+sh tools/diagnose-pause.sh
+```
+
+输出示例（`->` 后面就是插件此刻会不会暂停）：
+
+```
+config: idle=on/900s focus=on full=1 apps=1 lock=1 audio=1
+t=  0s idle=  80/ 900 fullscreen=0 apps=0 lock=0 audio=0  ->  (running)
+t=120s idle= 200/ 900 fullscreen=0 apps=0 lock=0 audio=0  ->  (running)
+t=300s idle= 380/ 900 fullscreen=1 apps=0 lock=0 audio=1  ->  PAUSE(busy-screen)
+```
+
+看到 `PAUSE(busy-screen)` 就知道是忙碌屏幕检测误判（例如某个全屏窗口或后台音乐），
+看到 `PAUSE(idle)` 才是空闲阈值。先跑这个比翻日志快得多；也可以用
+`G_MESSAGES_DEBUG=chronoguard xfce4-panel` 看插件自己的 `pause reasons changed` 日志，
+两者结论一致。
+
 ## 反馈
 
 问题与建议请提交到：<https://github.com/Ramble-sudo/chronoguard/issues>（如仓库地址变更，以实际地址为准）。
