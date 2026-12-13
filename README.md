@@ -158,7 +158,13 @@ xfce4-panel -r
 | 暂停原因 | 判定条件 | 面板提示 |
 |---|---|---|
 | 空闲 | `idle >= chronoguard-idle-threshold-seconds` | 「已暂停（空闲）」 |
-| 忙碌屏幕 | 全屏窗口 / 名单应用 / 屏保锁屏 / 音视频播放中，任一命中 | 「已暂停（忙碌屏幕）」 |
+| 忙碌屏幕 | 全屏窗口 / 名单应用 / 音视频播放中，任一命中 | 「已暂停（忙碌屏幕）」 |
+
+**屏保和锁屏不算「忙碌屏幕」。** 它们只会在你停止操作之后出现，本质是空闲的结果，
+因此统一由上面的空闲阈值判定。早期版本把「屏幕已被覆盖」也当成忙碌，导致系统屏保
+（XFCE 默认 5 分钟）一启动就暂停倒计时，完全绕过你设的阈值——现在不会了：
+屏保在第 5 分钟亮起时倒计时照常走，直到空闲真正达到你设的 15 分钟才暂停。
+「忙碌屏幕检测」里的「屏保 / 锁屏」开关因此只保留为兼容项，不再单独构成暂停理由。
 
 `tools/` 下有一个诊断程序，直接复用插件自己的检测代码，每秒打印全部输入和最终判定：
 
@@ -172,8 +178,11 @@ sh tools/diagnose-pause.sh
 config: idle=on/900s focus=on full=1 apps=1 lock=1 audio=1
 t=  0s idle=  80/ 900 fullscreen=0 apps=0 lock=0 audio=0  ->  (running)
 t=120s idle= 200/ 900 fullscreen=0 apps=0 lock=0 audio=0  ->  (running)
-t=300s idle= 380/ 900 fullscreen=1 apps=0 lock=0 audio=1  ->  PAUSE(busy-screen)
+t=300s idle= 380/ 900 fullscreen=1 apps=0 covered=0 audio=1  ->  PAUSE(busy-screen)
 ```
+
+`covered` 只表示「屏幕被屏保或锁屏覆盖」，仅供参考，不参与暂停判定；
+真正决定暂停的是 `idle` 是否达到阈值，以及 `fullscreen` / `apps` / `audio`。
 
 看到 `PAUSE(busy-screen)` 就知道是忙碌屏幕检测误判（例如某个全屏窗口或后台音乐），
 看到 `PAUSE(idle)` 才是空闲阈值。先跑这个比翻日志快得多；也可以用

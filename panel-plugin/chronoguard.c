@@ -1851,12 +1851,24 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 2, 2, 1);
   gtk_widget_show (checkbutton);
 
+  /* A covered screen is always a consequence of being away, so it is judged
+   * by the idle threshold rather than as a "busy" state of its own: doing
+   * otherwise paused the countdown at the system screensaver timeout
+   * regardless of what the threshold was set to. The switch is kept so an
+   * existing configuration still reads the same, but it no longer decides
+   * anything on its own. */
   checkbutton = gtk_check_button_new_with_label (_("Screen saver / lock screen"));
   g_object_set_data (G_OBJECT (checkbutton), "focus-option", GINT_TO_POINTER (2));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
                                 time_out->focus_detect_screen_lock);
   g_signal_connect (checkbutton, "toggled",
                     G_CALLBACK (time_out_focus_option_toggled), time_out);
+  gtk_widget_set_tooltip_text (checkbutton,
+      _("Handled by the idle threshold above: a screen saver or lock screen "
+        "only ever appears after you stop using the computer, so the countdown "
+        "pauses when your idle threshold is reached, not when the screen is "
+        "covered. This switch is kept for compatibility and no longer adds a "
+        "separate pause reason."));
   gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 3, 2, 1);
   gtk_widget_show (checkbutton);
 
@@ -3255,12 +3267,22 @@ time_out_check_idle (gpointer user_data)
   else
     time_out->pause_reasons &= ~PAUSE_REASON_IDLE;
 
-  /* Busy-screen source: fullscreen window, meeting/media app, or lock screen */
+  /* Busy-screen source: fullscreen window, meeting/media app, or lock screen.
+   *
+   * The lock/screensaver check is deliberately NOT passed here. A screensaver
+   * that starts on its own fires purely on idleness, so treating "screen is
+   * covered" as a busy signal made the break countdown pause at the system's
+   * screensaver timeout (five minutes on a stock XFCE) instead of at
+   * chronoguard-idle-threshold-seconds. Since a covered screen is only ever a
+   * consequence of the user being away, the idle bit above already covers it,
+   * and it does so with the threshold the user configured. Real busy states -
+   * a fullscreen video, a meeting app, playing audio - cannot happen without
+   * the user being present, so they keep their own bit. */
   if (time_out->focus_detection &&
       chronoguard_focus_is_busy (time_out->focus_app_list,
                                  time_out->focus_detect_fullscreen,
                                  time_out->focus_detect_apps,
-                                 time_out->focus_detect_screen_lock,
+                                 FALSE /* screen lock: governed by the idle threshold */,
                                  time_out->focus_detect_audio))
     time_out->pause_reasons |= PAUSE_REASON_FOCUS;
   else

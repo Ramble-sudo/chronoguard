@@ -88,7 +88,7 @@ main (void)
     }
 
   printf ("rc: %s\n", filename != NULL ? filename : "(not found: using defaults)");
-  printf ("config: idle=%s/%ds focus=%s full=%d apps=%d lock=%d audio=%d\n",
+  printf ("config: idle=%s/%ds focus=%s full=%d apps=%d covered=%d audio=%d\n",
           idle_detection ? "on" : "off", idle_threshold,
           focus_detection ? "on" : "off",
           d_full, d_apps, d_lock, d_audio);
@@ -115,11 +115,14 @@ main (void)
       full = d_full && chronoguard_focus_is_fullscreen ();
       apps = d_apps && class_name != NULL &&
              chronoguard_focus_class_matches (class_name, app_list);
-      lock = d_lock && chronoguard_focus_is_screen_locked ();
+      lock = chronoguard_focus_is_screen_locked ();
       audio = d_audio && chronoguard_audio_is_playing ();
       g_free (class_name);
 
-      busy = focus_detection && (full || apps || lock || audio);
+      /* Mirrors time_out_check_idle(): a covered screen is reported for
+       * information only. It is a consequence of being idle, so the idle
+       * threshold decides, not the lock itself. */
+      busy = focus_detection && (full || apps || audio);
 
       verdict = 0;
       if (idle_detection && idle >= idle_threshold)
@@ -127,7 +130,7 @@ main (void)
       if (busy)
         verdict |= 2;   /* PAUSE_REASON_FOCUS */
 
-      printf ("t=%3ds idle=%4d/%4d fullscreen=%d apps=%d lock=%d audio=%d"
+      printf ("t=%3ds idle=%4d/%4d fullscreen=%d apps=%d covered=%d audio=%d"
               "  ->  %s%s%s\n",
               t, idle, idle_threshold, full, apps, lock, audio,
               verdict == 0 ? "(running)" : "PAUSE",

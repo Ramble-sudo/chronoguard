@@ -167,7 +167,7 @@ chronoguard_focus_is_fullscreen (void)
   return fullscreen;
 }
 
-/* Is the screen really covered by a screensaver / lock screen?
+/* Is the screen covered by a screensaver / lock screen?
  *
  * XScreenSaverQueryInfo().state is not a reliable answer on a modern desktop.
  * With xfce4-screensaver the X11 blanking timeout and the screensaver's own
@@ -182,10 +182,18 @@ chronoguard_focus_is_fullscreen (void)
  *
  * So the daemon is asked first -- it is the component that knows whether a
  * screen is actually covering the desktop -- and the X11 state is only used as
- * a fallback when no screensaver service is reachable (bare X session, xscreensaver
- * running without a D-Bus service, etc.). */
+ * a fallback when no screensaver service is reachable (bare X session,
+ * xscreensaver running without a D-Bus service, etc.).
+ *
+ * NOTE: this answers "is the screen covered", not "is the session locked".
+ * xfce4-screensaver 4.20.2 does not update logind's LockedHint and its D-Bus
+ * interface has no separate lock query, so the two cannot be told apart here.
+ * Callers therefore must not treat a positive answer as "the user is away":
+ * a screensaver that starts on its own is exactly the idle case, which the
+ * user's own chronoguard-idle-threshold-seconds governs. See
+ * time_out_check_idle() for how the two are combined. */
 static gboolean
-screen_locked_via_dbus (void)
+screen_active_via_dbus (void)
 {
   GDBusConnection *bus;
   GVariant        *reply;
@@ -226,13 +234,14 @@ screen_locked_via_dbus (void)
   return active;
 }
 
+
 gboolean
 chronoguard_focus_is_screen_locked (void)
 {
   Display          *display;
   XScreenSaverInfo  info;
 
-  if (screen_locked_via_dbus ())
+  if (screen_active_via_dbus ())
     return TRUE;
 
   display = focus_get_display ();
