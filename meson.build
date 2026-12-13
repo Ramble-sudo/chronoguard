@@ -31,6 +31,7 @@ libxfce4util = dependency('libxfce4util-1.0', version: dependency_versions['xfce
 x11 = dependency('x11', version: dependency_versions['x11'], required: get_option('x11'))
 xscrnsaver = dependency('xscrnsaver', required: false)
 libnotify = dependency('libnotify', required: false)
+libpulse = dependency('libpulse', version: '>= 0.9.0', required: false)
 
 feature_cflags = []
 if x11.found()
@@ -41,6 +42,9 @@ if xscrnsaver.found()
 endif
 if libnotify.found()
   feature_cflags += '-DHAVE_LIBNOTIFY=1'
+endif
+if libpulse.found()
+  feature_cflags += '-DHAVE_LIBPULSE=1'
 endif
 
 extra_cflags = []

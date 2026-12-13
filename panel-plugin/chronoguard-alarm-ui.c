@@ -558,15 +558,34 @@ on_countdown_toggled (GtkToggleButton *button, AlarmDialogData *data)
 
   /* The schedule editor occupies its own box. The repeat row is redundant for
    * both interval (repeats by definition) and schedule (end conditions decide),
-   * so hide it in those two modes rather than showing a greyed-out control. */
-  gtk_widget_set_no_show_all (data->schedule_box, !schedule);
-  gtk_widget_set_visible (data->schedule_box, schedule);
+   * so hide it in those two modes rather than showing a greyed-out control.
+   *
+   * Showing the box needs show_all(), not set_visible(): the dialog is built
+   * with the box already marked no_show_all, so the gtk_widget_show_all() at the
+   * end of build_alarm_dialog() skips the whole subtree. The children therefore
+   * never become visible, and calling set_visible(box, TRUE) later leaves an
+   * empty box on screen. So: hold no_show_all while hidden (it also protects
+   * the box from that final show_all), and clear it only when showing, where
+   * show_all(box) is then required to catch the children up. */
+  if (schedule)
+    {
+      gtk_widget_set_no_show_all (data->schedule_box, FALSE);
+      gtk_widget_show_all (data->schedule_box);
+    }
+  else
+    {
+      gtk_widget_set_no_show_all (data->schedule_box, TRUE);
+      gtk_widget_set_visible (data->schedule_box, FALSE);
+    }
   if (data->repeat_box != NULL)
     {
       gboolean hide_repeat = interval || schedule;
 
       gtk_widget_set_no_show_all (data->repeat_box, hide_repeat);
-      gtk_widget_set_visible (data->repeat_box, !hide_repeat);
+      if (hide_repeat)
+        gtk_widget_set_visible (data->repeat_box, FALSE);
+      else
+        gtk_widget_show_all (data->repeat_box);
       if (interval)
         gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->cb_repeat), TRUE);
       else if (!schedule)
@@ -783,7 +802,7 @@ build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
    * schedule mode shows the stored rule, even when the alarm uses another mode. */
   {
     gchar *start_text, *end_text;
-    guint8 wd;
+    guint8 wd = is_edit ? chronoguard_alarm_get_weekdays (alarm) : 0;
     gint i;
 
     gtk_combo_box_set_active (GTK_COMBO_BOX (data->combo_schedule_kind),
@@ -805,7 +824,31 @@ build_alarm_dialog (GtkWindow *parent, ChronoGuardAlarmEngine *engine,
     g_free (start_text);
     g_free (end_text);
 
-    wd = is_edit ? chronoguard_alarm_get_weekdays (alarm) : 0;
+    /* A new reminder has no stored date. Defaulting the start to today keeps
+     * the rule satisfiable the moment the user picks "On a schedule": an empty
+     * start date makes a Once rule impossible, and a Weekly one with no weekday
+     * ticked is equally dead. Filling today plus the current weekday means the
+     * reminder already has a sensible, working configuration. */
+    if (!is_edit)
+      {
+        GDateTime *now = g_date_time_new_now_local ();
+        gchar *today = g_strdup_printf ("%04d-%02d-%02d",
+            g_date_time_get_year (now), g_date_time_get_month (now),
+            g_date_time_get_day_of_month (now));
+        GDateWeekday gwd = g_date_time_get_day_of_week (now);
+        gint bit;
+
+        gtk_entry_set_text (GTK_ENTRY (data->entry_start_date), today);
+        g_free (today);
+
+        /* GDateTime weekdays are 1=Monday..7=Sunday; our mask is
+         * bit 0 = Sunday .. bit 6 = Saturday, so Sunday wraps to bit 0. */
+        bit = (gwd == G_DATE_SUNDAY) ? 0 : (gint) gwd;
+        wd |= (guint8) (1u << bit);
+
+        g_date_time_unref (now);
+      }
+
     for (i = 0; i < 7; i++)
       gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (data->btn_weekday[i]),
                                     (wd & (1u << i)) != 0);

@@ -623,12 +623,37 @@ msgid "Screen saver / lock screen"
 msgstr "屏保 / 锁屏"
 
 #: panel-plugin/chronoguard.c
+msgid "Audio or video is playing"
+msgstr "正在播放音频或视频"
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Detects running playback streams, so a browser playing a video or an online "
+"meeting pauses the countdown while a static page does not."
+msgstr ""
+"检测正在运行的播放流：浏览器播放视频或开网络会议时暂停倒计时，只打开静态网页则不暂停。"
+
+#: panel-plugin/chronoguard.c
 msgid "Application names (comma separated):"
 msgstr "应用名称（以逗号分隔）："
 
 #: panel-plugin/chronoguard.c
-msgid "Matched against the window class, case-insensitively."
-msgstr "与窗口类名匹配，不区分大小写。"
+msgid "Application names:"
+msgstr "应用名称："
+
+#: panel-plugin/chronoguard.c
+msgid "New application name"
+msgstr "新应用名称"
+
+#: panel-plugin/chronoguard.c
+msgid "Delete"
+msgstr "删除"
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Matched against the class name of the focused window, case-insensitively. "
+"Browsers only count while fullscreen."
+msgstr "与当前窗口的类名匹配，不区分大小写。浏览器仅在全屏时计为忙碌。"
 
 #: panel-plugin/chronoguard.c
 msgid "Paused (busy screen)"
@@ -694,9 +719,45 @@ msgstr "锁屏窗口"
 msgid "Start screensaver"
 msgstr "启动屏幕保护程序"
 
-#: panel-plugin/chronoguard.c:1474
+#: panel-plugin/chronoguard.c
 msgid "Show an image"
 msgstr "显示图片"
+
+#: panel-plugin/chronoguard.c
+msgid "Play a video"
+msgstr "播放视频"
+
+#: panel-plugin/chronoguard.c
+msgid "Nothing (run the command only)"
+msgstr "不显示内容（仅执行命令）"
+
+#: panel-plugin/chronoguard.c
+msgid "Run a command when the break starts"
+msgstr "休息开始时执行命令"
+
+#: panel-plugin/chronoguard.c
+msgid "e.g. notify-send 'Break time'"
+msgstr "例如 notify-send \"该休息了\""
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Run through the shell at the start of every break, in addition to the "
+"selected action. The command is not waited on and its output is discarded."
+msgstr ""
+"每次休息开始时通过 shell 运行，与上面选择的动作同时进行。不会等待命令结束，"
+"其输出也会被丢弃。"
+
+#: panel-plugin/chronoguard.c
+msgid "Video file:"
+msgstr "视频文件："
+
+#: panel-plugin/chronoguard.c
+msgid "Select break video"
+msgstr "选择休息视频"
+
+#: panel-plugin/chronoguard.c
+msgid "If the video ends before the break, it will loop until the break is over."
+msgstr "如果视频短于休息时长，将循环播放直到休息结束。"
 
 #: panel-plugin/chronoguard.c:1481
 msgid "Image file:"

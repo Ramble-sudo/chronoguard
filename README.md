@@ -23,25 +23,40 @@ ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作�
 1. **显示（Display）**：图标/剩余时间/时/秒的显示开关、**界面语言**与**休息窗口语言**（各自可选 跟随系统 / English / 简体中文）、**面板时间显示**（休息时间、提醒时间各有一个「显示为倒计时」开关，不勾选则显示具体时刻 HH:MM）、以及「在面板上显示下一个提醒」开关。
 2. **眼睛保护（Eye protection）**：休息时间设置（工作间隔/休息时长/推迟时长）、行为（允许推迟/取消/自动恢复/严格模式）、智能休息（空闲检测、预告、跳过禁用期、随机提示、状态持久化、取消/推迟窗口、**休息结束时若仍空闲则启动屏保**及空闲判定秒数）。
 3. **定时提醒（Timed reminders）**：完整移植 xfce4-timer-plugin 的闹钟引擎（见下），每个提醒可自定义**通知内容**。
-4. **杂项（Miscellaneous）**：休息动作（锁屏窗口 / 屏保 / 图片）、图片文件、淡入动画与时长。
+4. **杂项（Miscellaneous）**：休息动作（锁屏窗口 / 屏保 / 图片 / 播放视频 / 不显示内容）、图片或视频文件、**休息开始时执行命令**（可与其他动作叠加）、淡入动画与时长、以及**忙碌屏幕检测**（全屏窗口 / 名单应用 / 屏保锁屏 / 音视频播放中，应用名单以列表形式通过添加/编辑/删除按钮维护）。
+
+> 「播放视频」动作会用全屏视频播放器（优先 mpv，其次 vlc / ffplay）循环播放所选视频，替代锁屏遮罩，可用于眼保健操等跟练视频；休息结束时自动关闭播放器。若未选择视频文件，则回退为普通锁屏窗口。
+>
+> **执行命令**是一个独立的开关，与上面选的动作**并行**生效：勾选「休息开始时执行命令」并填入命令行后，每次休息开始都会通过 shell 运行它（例如在播放眼保健操视频的同时，用脚本调暗台灯或记录一次休息）。命令不会被等待，输出也会被丢弃，因此既可以写 `notify-send '该休息了'` 这类瞬间命令，也可以写常驻脚本。若想**只执行命令、屏幕上什么都不显示**，把休息动作选成「不显示内容（仅执行命令）」即可。
 
 ### 定时休息 / 护眼
 - 工作定时与休息定时，到点自动进入休息窗口。
-- **空闲检测**：检测用户离开（基于 XScreenSaver），空闲期间暂停计时。
+- **空闲检测**：检测用户离开，空闲达到阈值后暂停计时，回来（产生鼠标/键盘事件）后自动继续。
+  - 阈值的单位是**分钟**，但 rc 里存的是**秒**（如 15 分钟 = `chronoguard-idle-threshold-seconds=900`）。若怀疑阈值没生效，先看调试日志 `settings loaded: ... idle=on/900s` 里的秒数是否与界面一致。
+  - 排查时还要区分「计时被暂停」和「屏保被启动」两件事：如果休息时长本身很短（如 5 分钟），休息结束时又勾选了「仍空闲则启动屏保」，那么离开一段时间后看到的是屏保亮起，而不是空闲阈值在起作用。
 - **休息预告**：休息开始前弹出提示，可临时取消或推迟。
 - **严格模式 / 宽松模式**：宽松模式允许提前结束休息。
 - **屏保 / 图片背景**：休息窗口可显示屏保动画或自定义图片；多显示器下每屏各显示一张完整图片。
+- **启动屏保 / 锁屏检测走 D-Bus**：屏幕保护程序与锁屏状态通过 `org.xfce.ScreenSaver`（回退 `org.gnome.ScreenSaver`）的 `Lock` / `SetActive` / `GetActive` 交互，X11 的 ScreenSaver 状态只作最后回退。这样「启动屏保」动作真的会拉起屏保守护进程，真实锁屏期间也能被检测到。
 - **淡入动画**：可设置淡入时长。
 - **随机提示语**：休息时随机显示护眼 / 活动提示。
 - **休息窗口文本**：使用「休息窗口语言」，该设置独立于界面语言，内置双语文本，无需系统语言包。
 - **仍空闲则启动屏保**：开启自动恢复后，休息结束的那一刻若用户仍离开（超过设定秒数无鼠标/键盘），不直接解锁回工作状态，而是启动屏保继续遮屏。
 
 ### 定时提醒（闹钟引擎，参照 xfce4-timer-plugin）
-- 可添加**多个提醒**，每个提醒有三种触发方式：
+- 可添加**多个提醒**，每个提醒有四种触发方式：
   1. **倒计时时长**（时:分:秒）——一次性，到点即停。
   2. **指定时刻**（24 小时制 / UTC）——每天在该时刻触发。设定时刻落在**当前这一分钟**内时会立即触发（剩余秒数为本分钟剩余时间），不会被推到明天；触发后自动排到明天的同一时刻。
   3. **按固定间隔重复**——`每 N 分钟 / 小时 / 天 / 周 / 个月 / 年`，到点自动进入下一轮。
+  4. **按日程（日期 / 星期）**——日历式规则，见下。
 - 间隔型的对齐规则：分钟/小时/天/周按**固定网格**计算（`每 30 分钟` 会在 :00 和 :30 触发，不会因计时误差逐次漂移）；月/年按**日历**推进（`每 1 个月` 从 1 月 31 日走到 2 月 28 日，而不是滑到 3 月 3 日），闰年也已正确处理。
+- **按日程**这一档对应「发生」下拉框的五种频率：**单次**（指定日期时刻，触发一次即结束）、**每天**、**每周**（下面会展开 7 个星期按钮，可多选）、**每月**（按开始日期的「日」）、**每年**（按开始日期的「月-日」）。此外还有：
+  - **开始日期**——单次是触发日期；重复规则里是起始日，早于今天的日期不会补触发。
+  - **结束日期**（留空 = 永久）与**结束后次数**（0 = 不限）两道刹车，任一到达即停。
+  - **时间**——所有日程规则共用的触发时刻（时:分）。
+  - 新建提醒切到日程时，开始日期会默认填**今天**；选「每周」时默认勾选**今天对应的星期几**，这样刚建好的规则就是可用的，不会因为字段空白而永不触发。
+  - 日程提醒触发后**自动排下一次**；「单次」不会重排，次数或结束日期用尽后状态显示为**已完成**。
+  - 若规则本身无解（开始日期已过、结束日期已过、每周却没勾任何一天），该提醒会保持**未武装**状态、显示为「永久」，不会到点乱弹——补齐字段后重新启动即可。
 - 每个提醒可独立设置：启动命令、面板加载时自动启动、**链式启动下一个提醒**。设了命令的提醒到点仍会弹通知；只有勾选「有命令时不显示对话框」才会静默执行。
 - 全局选项：「有命令时不显示对话框」、默认命令、**重复执行命令**（次数 + 间隔秒）。
 - 通过面板右键菜单「添加提醒...」或配置界面第三页的「添加/编辑/删除/启动-停止」管理。
@@ -96,10 +111,13 @@ xfce4-panel -r
 | `chronoguard-break-countdown-seconds` | 工作间隔（秒） |
 | `chronoguard-lock-countdown-seconds` | 休息时长（秒） |
 | `chronoguard-idle-detection` | 是否启用空闲检测 |
-| `chronoguard-idle-threshold-seconds` | 空闲判定阈值（秒） |
+| `chronoguard-idle-threshold-seconds` | 空闲判定阈值（秒）。注意：界面上以**分钟**填写，写入 rc 时会换算成秒；改完立刻用日志里的 `settings loaded: ... idle=on/900s` 核对是否已生效 |
 | `chronoguard-prebreak-seconds` | 休息预告提前量（秒） |
 | `chronoguard-strict-mode` | 严格模式 |
-| `chronoguard-break-action` | 休息动作（屏保 / 图片 / 普通窗口） |
+| `chronoguard-break-action` | 休息动作（0 普通窗口 / 1 屏保 / 2 图片 / 3 播放视频 / 4 不显示内容，仅执行命令） |
+| `break-video-path` | 「播放视频」休息动作的视频文件路径 |
+| `chronoguard-break-command-enabled` | 是否在休息开始时执行命令（独立于休息动作，可叠加） |
+| `break-command` | 休息开始时执行的命令行（经 shell 运行，不等待、不收集输出） |
 | `chronoguard-break-image-path` | 自定义图片路径 |
 | `chronoguard-fade-in` / `chronoguard-fade-in-duration-ms` | 淡入及持续时间 |
 | `chronoguard-random-messages` | 随机提示语 |
@@ -116,10 +134,10 @@ xfce4-panel -r
 | `chronoguard-persist-state` | 持久化运行状态 |
 | `chronoguard-display-time` | 面板是否显示时间文字（true 显示 h:mm:ss，false 只留图标）。2.1.0 起取代旧的 display-seconds / display-hours |
 | `chronoguard-focus-detection` | 忙碌屏幕检测总开关 |
-| `chronoguard-focus-detect-fullscreen` / `-apps` / `-lock` | 分别检测全屏窗口 / 名单中的应用 / 屏保锁屏 |
-| `chronoguard-focus-app-list` | 忙碌应用名单（WM_CLASS 关键字，逗号分隔，可编辑） |
+| `chronoguard-focus-detect-fullscreen` / `-apps` / `-lock` / `-audio` | 分别检测全屏窗口 / 名单中的应用 / 屏保锁屏 / 音视频播放中 |
+| `chronoguard-focus-app-list` | 忙碌应用名单（WM_CLASS 词元，逗号分隔，按词元边界匹配；配置界面中以列表+添加/编辑/删除按钮维护） |
 
-定时提醒保存在独立 rc 分组 `chronoguard-alarm-N`（每个提醒一项：name/command/info/message/time/mode/interval-unit/is_countdown/is_utc/autostart/repeat/running/stopped/remaining/next）与 `chronoguard-alarm-options`（全局命令与重复设置）。`mode` 与 `interval-unit` 为 2.0.0 新增，同时保留 `is_countdown` 供旧版读取。
+定时提醒保存在独立 rc 分组 `chronoguard-alarm-N`（每个提醒一项：name/command/info/message/time/mode/interval-unit/is_countdown/is_utc/autostart/repeat/running/stopped/remaining/next；日程规则另有 schedule-kind/weekdays/start-date/end-date/end-count/fired-count）与 `chronoguard-alarm-options`（全局命令与重复设置）。`mode` 与 `interval-unit` 为 2.0.0 新增，同时保留 `is_countdown` 供旧版读取。日程字段中 `weekdays` 是位掩码（bit 0 = 周日 … bit 6 = 周六），`start-date` / `end-date` 为 `YYYYMMDD` 整数、0 表示未设置。
 
 2.1.0 新增日程模式（`mode=3`，`CHRONOGUARD_ALARM_SCHEDULE`）及其字段：`schedule-kind`（0 单次 / 1 每天 / 2 每周 / 3 每月 / 4 每年）、`weekdays`（星期位掩码，bit 0 = 周日）、`start-date` / `end-date`（YYYYMMDD，0 表示未设/永久）、`end-count`（触发次数上限，0 无限）、`fired-count`（已触发次数）。这些字段对所有提醒都写入，旧提醒按默认值读取，行为不变。
 

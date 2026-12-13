@@ -24,6 +24,7 @@
 #endif
 
 #include <gtk/gtk.h>
+#include <signal.h>
 #include <libxfce4util/libxfce4util.h>
 #include <libxfce4ui/libxfce4ui.h>
 #include <libxfce4panel/libxfce4panel.h>
@@ -33,6 +34,7 @@
 #include "chronoguard-lock-screen.h"
 #include "chronoguard-idle.h"
 #include "chronoguard-focus.h"
+#include "chronoguard-audio.h"
 #include "chronoguard-alarm.h"
 #include "chronoguard-alarm-ui.h"
 
@@ -53,7 +55,10 @@
 #define DEFAULT_IDLE_THRESHOLD_SECONDS      300  /* 5 minutes of inactivity */
 #define DEFAULT_PREBREAK_SECONDS             30  /* warn 30s before the break */
 #define DEFAULT_STRICT_MODE                FALSE /* no postpone / no skip */
-#define DEFAULT_BREAK_ACTION                0    /* 0 = lock window, 1 = screensaver, 2 = image */
+#define DEFAULT_BREAK_ACTION                0    /* 0 = lock window, 1 = screensaver, 2 = image, 3 = video */
+/* Running a shell command when a break starts is opt-in: an empty command
+ * must never spawn anything, so the switch starts off. */
+#define DEFAULT_BREAK_COMMAND_ENABLED     FALSE
 #define DEFAULT_SKIP_DISABLE_SECONDS        2    /* disable skip/postpone for first 2s of a break */
 #define DEFAULT_FADE_IN                    TRUE  /* fade the break window in */
 #define DEFAULT_FADE_IN_DURATION_MS        1500  /* fade-in duration in milliseconds */
@@ -79,10 +84,17 @@
 /* Number of random break messages (defined in chronoguard-lock-screen.c) */
 #define BREAK_MESSAGE_COUNT 6
 
-/* Break action values */
+/* Break action values. These describe what fills the screen during a break and
+ * are stored in the rc file as an integer, so the numeric values must stay
+ * stable: new choices are appended, never inserted. Running a command is
+ * orthogonal to what is shown, so it has its own switch and can run alongside
+ * any of these actions; BREAK_ACTION_NONE ("show nothing, just run the
+ * command") is only meaningful together with that switch. */
 #define BREAK_ACTION_WINDOW       0
 #define BREAK_ACTION_SCREENSAVER  1
 #define BREAK_ACTION_IMAGE        2
+#define BREAK_ACTION_VIDEO        3
+#define BREAK_ACTION_NONE         4   /* nothing on screen: command only */
 
 /* Reasons the break countdown can be held. Independent bits so that, e.g.,
  * leaving fullscreen while still idle cannot resume the countdown. */
@@ -90,14 +102,29 @@
 #define PAUSE_REASON_FOCUS         (1u << 1)
 
 /* Defaults for busy-screen detection. On by default, with all three sources
- * enabled; the app list can be edited in the Eye protection tab. */
+ * enabled; the app list can be edited in the Miscellaneous tab. */
 #define DEFAULT_FOCUS_DETECTION         TRUE
 #define DEFAULT_FOCUS_DETECT_FULLSCREEN TRUE
 #define DEFAULT_FOCUS_DETECT_APPS       TRUE
 #define DEFAULT_FOCUS_DETECT_LOCK       TRUE
+#define DEFAULT_FOCUS_DETECT_AUDIO      TRUE
 
 /* Messages shown at random during a break are defined in
  * chronoguard-lock-screen.c (bilingual); here we only need the count. */
+
+/* Debug tracing.
+ *
+ * libxfce4util's xfce-debug.h already defines DBG, and because this project is
+ * built without -DDEBUG it expands to a literal no-op:
+ *     #define CG_DEBUG (...) G_STMT_START { (void) 0; } G_STMT_END
+ * Every CG_DEBUG () in this file was therefore compiled away in every real build,
+ * which is why a "my setting is ignored" report had no log to look at. The
+ * name is taken, and so is g_debug (with G_LOG_USE_STRUCTURED it is a statement
+ * macro that is also a no-op without G_ENABLE_DEBUG), so this uses its own
+ * macro calling g_log() directly. g_log() checks G_MESSAGES_DEBUG at run time:
+ *     G_MESSAGES_DEBUG=chronoguard xfce4-panel -q; xfce4-panel */
+#define CG_DEBUG(fmt, ...) \
+  g_log (G_LOG_DOMAIN, G_LOG_LEVEL_DEBUG, "%s: " fmt, __func__, ##__VA_ARGS__)
 
 
 
@@ -142,12 +169,17 @@ struct _TimeOutPlugin
   guint              focus_detect_fullscreen : 1;
   guint              focus_detect_apps : 1;
   guint              focus_detect_screen_lock : 1;
+  guint              focus_detect_audio : 1;   /* pause while audio is playing */
   gchar             *focus_app_list;          /* editable WM_CLASS token list */
   guint              strict_mode : 1;         /* disallow postpone and lock buttons */
   gint               idle_threshold_seconds;  /* inactivity time that pauses the timer */
   gint               prebreak_seconds;        /* 0 disables the pre-break notice */
   gint               break_action;            /* BREAK_ACTION_* */
   gchar             *break_image_path;        /* image shown during breaks */
+  gchar             *break_video_path;        /* video played during breaks */
+  GPid               video_player_pid;        /* external player for break video */
+  guint              break_command_enabled : 1; /* run a command at break start */
+  gchar             *break_command;           /* command line to run */
   gint               skip_disable_seconds;    /* skip/postpone disabled period at break start */
   guint              fade_in : 1;             /* fade the break window in */
   gint               fade_in_duration_ms;     /* fade-in duration in milliseconds */
@@ -268,6 +300,12 @@ static void           time_out_skip_disable_changed               (GtkSpinButton
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_fade_in_toggled                    (GtkToggleButton   *toggle_button,
                                                                    TimeOutPlugin     *time_out);
+static void           time_out_break_command_toggled              (GtkToggleButton   *toggle_button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_break_command_changed              (GtkEditable       *editable,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_break_command_update_sensitivity   (TimeOutPlugin     *time_out);
+static void           time_out_run_break_command                  (TimeOutPlugin     *time_out);
 static void           time_out_fade_duration_changed              (GtkSpinButton     *spin_button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_random_messages_toggled            (GtkToggleButton   *toggle_button,
@@ -301,8 +339,16 @@ static void           time_out_focus_toggled                      (GtkToggleButt
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_focus_option_toggled               (GtkToggleButton   *toggle_button,
                                                                    TimeOutPlugin     *time_out);
-static void           time_out_focus_app_list_changed             (GtkEntry          *entry,
+static void           time_out_focus_app_add_clicked              (GtkButton         *button,
                                                                    TimeOutPlugin     *time_out);
+static void           time_out_focus_app_edit_clicked             (GtkButton         *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_focus_app_delete_clicked           (GtkButton         *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_video_file_set                     (GtkFileChooserButton *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_start_video                        (TimeOutPlugin     *time_out);
+static void           time_out_stop_video                         (TimeOutPlugin     *time_out);
 static gboolean       time_out_is_screen_busy                     (gpointer           user_data);
 static void           time_out_show_prebreak_notice               (TimeOutPlugin     *time_out);
 static void           time_out_dismiss_prebreak                   (TimeOutPlugin     *time_out);
@@ -641,11 +687,16 @@ time_out_new (XfcePanelPlugin *plugin)
   time_out->focus_detect_fullscreen = TRUE;
   time_out->focus_detect_apps = TRUE;
   time_out->focus_detect_screen_lock = TRUE;
+  time_out->focus_detect_audio = TRUE;
   time_out->focus_app_list = NULL;
   time_out->prebreak_seconds = DEFAULT_PREBREAK_SECONDS;
   time_out->strict_mode = DEFAULT_STRICT_MODE;
   time_out->break_action = DEFAULT_BREAK_ACTION;
   time_out->break_image_path = NULL;
+  time_out->break_video_path = NULL;
+  time_out->video_player_pid = 0;
+  time_out->break_command_enabled = DEFAULT_BREAK_COMMAND_ENABLED;
+  time_out->break_command = NULL;
   time_out->skip_disable_seconds = DEFAULT_SKIP_DISABLE_SECONDS;
   time_out->fade_in = DEFAULT_FADE_IN;
   time_out->fade_in_duration_ms = DEFAULT_FADE_IN_DURATION_MS;
@@ -790,9 +841,15 @@ time_out_free (XfcePanelPlugin *plugin,
   /* Close the X11 display used for idle / focus detection */
   time_out_idle_shutdown ();
   chronoguard_focus_shutdown ();
+  chronoguard_audio_shutdown ();
+
+  /* Stop a break video that may still be playing before we tear down */
+  time_out_stop_video (time_out);
 
   /* Free enhanced settings */
   g_free (time_out->break_image_path);
+  g_free (time_out->break_video_path);
+  g_free (time_out->break_command);
   g_free (time_out->focus_app_list);
 
   /* Destroy the plugin widgets */
@@ -804,6 +861,78 @@ time_out_free (XfcePanelPlugin *plugin,
 
 
 
+/* Bind the translation domain, tolerating a user-level install.
+ *
+ * PACKAGE_LOCALE_DIR is baked in at build time (${prefix}/share/locale), but
+ * the panel plugin is commonly installed into ~/.local instead, where the
+ * catalogue lives in ~/.local/share/locale. When the compiled-in directory
+ * holds no catalogue gettext silently falls back to the msgid, which shows up
+ * as a half-translated UI: the panel's own items stay translated (they come
+ * from the panel's domain in /usr/share/locale) while every string of this
+ * plugin is English. Probe the candidates and bind to the first one that
+ * actually contains a catalogue for this domain. */
+static void
+chronoguard_setup_textdomain (void)
+{
+  const gchar *candidates[4];
+  gint         i;
+
+  candidates[0] = PACKAGE_LOCALE_DIR;
+  candidates[1] = g_get_user_data_dir () != NULL
+                  ? g_build_filename (g_get_user_data_dir (), "locale", NULL)
+                  : NULL;
+  candidates[2] = "/usr/share/locale";
+  candidates[3] = NULL;
+
+  for (i = 0; candidates[i] != NULL; i++)
+    {
+      gchar *probe;
+
+      /* Look for any locale subdirectory holding our catalogue, so a missing
+       * zh_CN install does not hide a working de/ or fr/ catalogue. */
+      probe = g_build_filename (candidates[i], "zh_CN", "LC_MESSAGES",
+                               GETTEXT_PACKAGE ".mo", NULL);
+      if (g_file_test (probe, G_FILE_TEST_EXISTS))
+        {
+          xfce_textdomain (GETTEXT_PACKAGE, candidates[i], "UTF-8");
+          g_free (probe);
+          return;
+        }
+      g_free (probe);
+
+      if (g_file_test (candidates[i], G_FILE_TEST_IS_DIR))
+        {
+          GDir       *dir;
+          const gchar *name;
+          gboolean    found = FALSE;
+
+          dir = g_dir_open (candidates[i], 0, NULL);
+          if (dir != NULL)
+            {
+              while (!found && (name = g_dir_read_name (dir)) != NULL)
+                {
+                  gchar *mo = g_build_filename (candidates[i], name,
+                                                "LC_MESSAGES",
+                                                GETTEXT_PACKAGE ".mo", NULL);
+                  found = g_file_test (mo, G_FILE_TEST_EXISTS);
+                  g_free (mo);
+                }
+              g_dir_close (dir);
+            }
+
+          if (found)
+            {
+              xfce_textdomain (GETTEXT_PACKAGE, candidates[i], "UTF-8");
+              return;
+            }
+        }
+    }
+
+  /* Nothing found: keep the compiled-in value so the behaviour matches the
+   * previous code (msgids are shown untranslated). */
+  xfce_textdomain (GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR, "UTF-8");
+}
+
 static void
 time_out_construct (XfcePanelPlugin *plugin)
 {
@@ -811,7 +940,7 @@ time_out_construct (XfcePanelPlugin *plugin)
   GtkWidget     *menu_item;
 
   /* Setup translation domain */
-  xfce_textdomain (GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR, "UTF-8");
+  chronoguard_setup_textdomain ();
 
   /* Apply the saved global language before creating any translatable UI. */
   chronoguard_apply_saved_ui_language (plugin);
@@ -1139,6 +1268,9 @@ time_out_configure (XfcePanelPlugin *plugin,
   GtkWidget *filebutton;
   GtkWidget *sep;
   GtkWidget *entry;
+  GtkWidget *list;
+  GtkWidget *button_box;
+  GtkWidget *button;
   GtkWidget *resume_check;
   GtkWidget *resume_label;
 
@@ -1534,8 +1666,152 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_widget_set_sensitive (spin, time_out->auto_resume &&
                                   time_out->resume_screensaver);
 
-  /* --- Busy screen detection: pause the break countdown during fullscreen
-   * video, meetings, screen sharing, presentations and screen lock. --- */
+  /* ============================================================
+   * Tab 3: Timed reminders (alarm engine UI)
+   * ============================================================ */
+  /* The tab gets a save callback so a Start/Stop or an added reminder is
+   * written out immediately instead of waiting for the dialog to close. */
+  page = chronoguard_alarm_ui_build_tab (time_out->alarm_engine,
+                                         GTK_WINDOW (dialog),
+                                         (ChronoGuardSaveFunc) time_out_save_settings_cb,
+                                         time_out);
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Timed reminders")));
+  gtk_widget_show (page);
+
+  /* ============================================================
+   * Tab 4: Miscellaneous (break action, image, fade-in)
+   * ============================================================ */
+  page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_container_set_border_width (GTK_CONTAINER (page), 6);
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Miscellaneous")));
+  gtk_widget_show (page);
+
+  framebox = xfce_gtk_frame_box_new (_("Break action"), &bin);
+  gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
+  gtk_widget_show (framebox);
+
+  grid = gtk_grid_new ();
+  gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
+  gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+  gtk_container_add (GTK_CONTAINER (bin), grid);
+  gtk_widget_show (grid);
+
+  label = gtk_label_new (_("During break:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 0, 1, 1);
+  gtk_widget_show (label);
+  combo = gtk_combo_box_text_new ();
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Lock screen window"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Start screensaver"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Show an image"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Play a video"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Nothing (run the command only)"));
+  gtk_combo_box_set_active (GTK_COMBO_BOX (combo),
+                            CLAMP (time_out->break_action, BREAK_ACTION_WINDOW,
+                                   BREAK_ACTION_NONE));
+  g_signal_connect (combo, "changed", G_CALLBACK (time_out_break_action_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), combo, 1, 0, 1, 1);
+  gtk_widget_set_hexpand (combo, TRUE);
+  gtk_widget_show (combo);
+
+  label = gtk_label_new (_("Image file:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
+  gtk_widget_show (label);
+  filebutton = gtk_file_chooser_button_new (_("Select break image"), GTK_FILE_CHOOSER_ACTION_OPEN);
+  if (time_out->break_image_path != NULL)
+    gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_image_path);
+  g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_image_file_set), time_out);
+  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 1, 1, 1);
+  gtk_widget_set_hexpand (filebutton, TRUE);
+  gtk_widget_show (filebutton);
+  g_object_set_data (G_OBJECT (plugin), "break-image-filebutton", filebutton);
+  gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
+
+  label = gtk_label_new (_("Video file:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 2, 1, 1);
+  gtk_widget_show (label);
+  filebutton = gtk_file_chooser_button_new (_("Select break video"), GTK_FILE_CHOOSER_ACTION_OPEN);
+  if (time_out->break_video_path != NULL)
+    gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_video_path);
+  g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_video_file_set), time_out);
+  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 2, 1, 1);
+  gtk_widget_set_hexpand (filebutton, TRUE);
+  gtk_widget_show (filebutton);
+  g_object_set_data (G_OBJECT (plugin), "break-video-filebutton", filebutton);
+  gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_VIDEO);
+
+  label = gtk_label_new (_("If the video ends before the break, it will loop until the break is over."));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_widget_set_sensitive (label, FALSE);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 3, 2, 1);
+  gtk_widget_show (label);
+  g_object_set_data (G_OBJECT (plugin), "break-video-hint", label);
+
+  /* --- Run a command when a break starts ---
+   * Deliberately separate from the action combo: the command is something the
+   * break *does*, not something it *shows*, so it always runs alongside the
+   * selected action (e.g. play the eye-exercise video while a script dims the
+   * desk lamp). To run the command without showing anything, select
+   * "Nothing" in the combo above instead of adding a second switch. */
+  checkbutton = gtk_check_button_new_with_label (_("Run a command when the break starts"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->break_command_enabled);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_break_command_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 4, 2, 1);
+  gtk_widget_show (checkbutton);
+  g_object_set_data (G_OBJECT (plugin), "break-command-check", checkbutton);
+
+  label = gtk_label_new (_("Command:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 5, 1, 1);
+  gtk_widget_show (label);
+  g_object_set_data (G_OBJECT (plugin), "break-command-label", label);
+
+  entry = gtk_entry_new ();
+  gtk_entry_set_placeholder_text (GTK_ENTRY (entry),
+                                  _("e.g. notify-send 'Break time'"));
+  gtk_widget_set_tooltip_text (entry,
+      _("Run through the shell at the start of every break, in addition to the "
+        "selected action. The command is not waited on and its output is "
+        "discarded."));
+  if (time_out->break_command != NULL)
+    gtk_entry_set_text (GTK_ENTRY (entry), time_out->break_command);
+  g_signal_connect (entry, "changed",
+                    G_CALLBACK (time_out_break_command_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), entry, 1, 5, 1, 1);
+  gtk_widget_set_hexpand (entry, TRUE);
+  gtk_widget_show (entry);
+  g_object_set_data (G_OBJECT (plugin), "break-command-entry", entry);
+
+  /* The command row is only meaningful once the switch is on. */
+  time_out_break_command_update_sensitivity (time_out);
+
+  /* Fade-in keeps its own rows below the command block (6 and 7) so that the
+   * two groups never share a grid row. */
+  checkbutton = gtk_check_button_new_with_label (_("Fade in when breaks start"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->fade_in);
+  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_fade_in_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 6, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  label = gtk_label_new (_("Fade in duration (milliseconds):"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 7, 1, 1);
+  gtk_widget_show (label);
+  spin = gtk_spin_button_new_with_range (100, 10000, 100);
+  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->fade_in_duration_ms);
+  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_fade_duration_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 7, 1, 1);
+  gtk_widget_show (spin);
+
+  /* --- Busy screen detection (moved here from Eye protection). The
+   * application names are kept in an editable list instead of a raw CSV
+   * entry: Add/Edit/Delete buttons write the list back to the comma-separated
+   * key so the persisted format stays unchanged. --- */
   framebox = xfce_gtk_frame_box_new (_("Busy screen detection"), &bin);
   gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
   gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
@@ -1584,96 +1860,98 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 3, 2, 1);
   gtk_widget_show (checkbutton);
 
-  label = gtk_label_new (_("Application names (comma separated):"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 4, 2, 1);
-  gtk_widget_show (label);
-
-  entry = gtk_entry_new ();
-  gtk_entry_set_text (GTK_ENTRY (entry),
-                      time_out->focus_app_list != NULL ? time_out->focus_app_list : "");
-  gtk_widget_set_tooltip_text (
-      entry, _("Matched against the window class, case-insensitively."));
-  g_signal_connect (entry, "changed",
-                    G_CALLBACK (time_out_focus_app_list_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), entry, 0, 5, 2, 1);
-  gtk_widget_set_hexpand (entry, TRUE);
-  gtk_widget_show (entry);
-
-  /* ============================================================
-   * Tab 3: Timed reminders (alarm engine UI)
-   * ============================================================ */
-  /* The tab gets a save callback so a Start/Stop or an added reminder is
-   * written out immediately instead of waiting for the dialog to close. */
-  page = chronoguard_alarm_ui_build_tab (time_out->alarm_engine,
-                                         GTK_WINDOW (dialog),
-                                         (ChronoGuardSaveFunc) time_out_save_settings_cb,
-                                         time_out);
-  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Timed reminders")));
-  gtk_widget_show (page);
-
-  /* ============================================================
-   * Tab 4: Miscellaneous (break action, image, fade-in)
-   * ============================================================ */
-  page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
-  gtk_container_set_border_width (GTK_CONTAINER (page), 6);
-  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Miscellaneous")));
-  gtk_widget_show (page);
-
-  framebox = xfce_gtk_frame_box_new (_("Break action"), &bin);
-  gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
-  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
-  gtk_widget_show (framebox);
-
-  grid = gtk_grid_new ();
-  gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
-  gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
-  gtk_container_add (GTK_CONTAINER (bin), grid);
-  gtk_widget_show (grid);
-
-  label = gtk_label_new (_("During break:"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 0, 1, 1);
-  gtk_widget_show (label);
-  combo = gtk_combo_box_text_new ();
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Lock screen window"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Start screensaver"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Show an image"));
-  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), time_out->break_action);
-  g_signal_connect (combo, "changed", G_CALLBACK (time_out_break_action_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), combo, 1, 0, 1, 1);
-  gtk_widget_set_hexpand (combo, TRUE);
-  gtk_widget_show (combo);
-
-  label = gtk_label_new (_("Image file:"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
-  gtk_widget_show (label);
-  filebutton = gtk_file_chooser_button_new (_("Select break image"), GTK_FILE_CHOOSER_ACTION_OPEN);
-  if (time_out->break_image_path != NULL)
-    gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_image_path);
-  g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_image_file_set), time_out);
-  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 1, 1, 1);
-  gtk_widget_set_hexpand (filebutton, TRUE);
-  gtk_widget_show (filebutton);
-  g_object_set_data (G_OBJECT (plugin), "break-image-filebutton", filebutton);
-  gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
-
-  checkbutton = gtk_check_button_new_with_label (_("Fade in when breaks start"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->fade_in);
-  g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_fade_in_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 2, 2, 1);
+  checkbutton = gtk_check_button_new_with_label (
+      _("Audio or video is playing"));
+  g_object_set_data (G_OBJECT (checkbutton), "focus-option", GINT_TO_POINTER (3));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->focus_detect_audio);
+  gtk_widget_set_tooltip_text (checkbutton,
+      _("Detects running playback streams, so a browser playing a video or "
+        "an online meeting pauses the countdown while a static page does not."));
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_focus_option_toggled), time_out);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 4, 2, 1);
+  gtk_widget_set_sensitive (checkbutton, chronoguard_audio_supported ());
   gtk_widget_show (checkbutton);
 
-  label = gtk_label_new (_("Fade in duration (milliseconds):"));
+  label = gtk_label_new (_("Application names:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 3, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 5, 2, 1);
   gtk_widget_show (label);
-  spin = gtk_spin_button_new_with_range (100, 10000, 100);
-  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->fade_in_duration_ms);
-  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_fade_duration_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), spin, 1, 3, 1, 1);
-  gtk_widget_show (spin);
+
+  /* Editable list of application names, backed by a one-column list store.
+   * The store is flattened back to the comma-separated rc key on every edit. */
+  g_object_set_data (G_OBJECT (plugin), "focus-app-list", NULL);
+  {
+    GtkListStore     *store;
+    GtkCellRenderer  *renderer;
+    GtkTreeViewColumn *column;
+    gchar           **tokens;
+    gint              i;
+
+    store = gtk_list_store_new (1, G_TYPE_STRING);
+    tokens = g_strsplit_set (time_out->focus_app_list != NULL ? time_out->focus_app_list : "",
+                             ",; \t\n", -1);
+    for (i = 0; tokens[i] != NULL; i++)
+      {
+        if (*tokens[i] == '\0')
+          continue;
+        gtk_list_store_insert_with_values (store, NULL, -1, 0, tokens[i], -1);
+      }
+    g_strfreev (tokens);
+
+    list = gtk_tree_view_new_with_model (GTK_TREE_MODEL (store));
+    g_object_unref (store);
+    renderer = gtk_cell_renderer_text_new ();
+    column = gtk_tree_view_column_new_with_attributes ("", renderer,
+                                                       "text", 0, NULL);
+    gtk_tree_view_append_column (GTK_TREE_VIEW (list), column);
+    gtk_tree_view_set_headers_visible (GTK_TREE_VIEW (list), FALSE);
+    gtk_widget_set_tooltip_text (list,
+        _("Matched against the class name of the focused window, "
+          "case-insensitively. Browsers only count while fullscreen."));
+
+    entry = gtk_scrolled_window_new (NULL, NULL);
+    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (entry),
+                                    GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (entry), GTK_SHADOW_IN);
+    gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (entry), 110);
+    gtk_container_add (GTK_CONTAINER (entry), list);
+    gtk_grid_attach (GTK_GRID (grid), entry, 0, 6, 2, 1);
+    gtk_widget_show (list);
+    gtk_widget_show (entry);
+    g_object_set_data (G_OBJECT (plugin), "focus-app-list", list);
+  }
+
+  entry = gtk_entry_new ();
+  gtk_entry_set_placeholder_text (GTK_ENTRY (entry), _("New application name"));
+  gtk_grid_attach (GTK_GRID (grid), entry, 0, 7, 1, 1);
+  gtk_widget_set_hexpand (entry, TRUE);
+  gtk_widget_show (entry);
+  g_object_set_data (G_OBJECT (plugin), "focus-app-entry", entry);
+
+  button_box = gtk_button_box_new (GTK_ORIENTATION_HORIZONTAL);
+  gtk_button_box_set_layout (GTK_BUTTON_BOX (button_box), GTK_BUTTONBOX_START);
+  gtk_grid_attach (GTK_GRID (grid), button_box, 1, 7, 1, 1);
+  gtk_widget_show (button_box);
+
+  button = gtk_button_new_with_label (_("Add"));
+  g_signal_connect (button, "clicked",
+                    G_CALLBACK (time_out_focus_app_add_clicked), time_out);
+  gtk_container_add (GTK_CONTAINER (button_box), button);
+  gtk_widget_show (button);
+
+  button = gtk_button_new_with_label (_("Edit"));
+  g_signal_connect (button, "clicked",
+                    G_CALLBACK (time_out_focus_app_edit_clicked), time_out);
+  gtk_container_add (GTK_CONTAINER (button_box), button);
+  gtk_widget_show (button);
+
+  button = gtk_button_new_with_label (_("Delete"));
+  g_signal_connect (button, "clicked",
+                    G_CALLBACK (time_out_focus_app_delete_clicked), time_out);
+  gtk_container_add (GTK_CONTAINER (button_box), button);
+  gtk_widget_show (button);
 
   /* Show the entire dialog */
   gtk_widget_show (dialog);
@@ -1910,6 +2188,9 @@ time_out_focus_option_toggled (GtkToggleButton *toggle_button,
     case 2:
       time_out->focus_detect_screen_lock = gtk_toggle_button_get_active (toggle_button);
       break;
+    case 3:
+      time_out->focus_detect_audio = gtk_toggle_button_get_active (toggle_button);
+      break;
     default:
       return;
     }
@@ -1918,13 +2199,123 @@ time_out_focus_option_toggled (GtkToggleButton *toggle_button,
   time_out_save_settings (time_out);
 }
 
+/* Flatten the editable list view back into the comma-separated rc key and
+ * persist it, so the on-disk format is unchanged for existing configs. */
 static void
-time_out_focus_app_list_changed (GtkEntry     *entry,
+time_out_focus_app_sync (TimeOutPlugin *time_out)
+{
+  GtkWidget    *view;
+  GtkTreeModel *model;
+  GtkTreeIter   iter;
+  GString      *joined;
+  gchar        *name = NULL;
+  gboolean      valid;
+
+  g_return_if_fail (time_out != NULL);
+
+  view = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-list");
+  if (view == NULL)
+    return;
+
+  joined = g_string_new (NULL);
+  model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
+  valid = gtk_tree_model_get_iter_first (model, &iter);
+  while (valid)
+    {
+      gtk_tree_model_get (model, &iter, 0, &name, -1);
+      if (name != NULL && *name != '\0')
+        {
+          if (joined->len > 0)
+            g_string_append_c (joined, ',');
+          g_string_append (joined, name);
+        }
+      g_free (name);
+      name = NULL;
+      valid = gtk_tree_model_iter_next (model, &iter);
+    }
+
+  g_free (time_out->focus_app_list);
+  time_out->focus_app_list = g_string_free (joined, FALSE);
+  time_out_save_settings (time_out);
+}
+
+static void
+time_out_focus_app_add_clicked (GtkButton     *button,
+                                TimeOutPlugin *time_out)
+{
+  GtkWidget    *view;
+  GtkWidget    *entry;
+  GtkListStore *store;
+  const gchar  *name;
+
+  g_return_if_fail (time_out != NULL);
+
+  view = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-list");
+  entry = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-entry");
+  if (view == NULL || entry == NULL)
+    return;
+
+  name = gtk_entry_get_text (GTK_ENTRY (entry));
+  if (name == NULL || *name == '\0')
+    return;
+
+  store = GTK_LIST_STORE (gtk_tree_view_get_model (GTK_TREE_VIEW (view)));
+  gtk_list_store_insert_with_values (store, NULL, -1, 0, name, -1);
+  gtk_entry_set_text (GTK_ENTRY (entry), "");
+  time_out_focus_app_sync (time_out);
+}
+
+static void
+time_out_focus_app_edit_clicked (GtkButton     *button,
                                  TimeOutPlugin *time_out)
 {
-  g_free (time_out->focus_app_list);
-  time_out->focus_app_list = g_strdup (gtk_entry_get_text (entry));
-  time_out_save_settings (time_out);
+  GtkWidget        *view;
+  GtkWidget        *entry;
+  GtkTreeSelection *selection;
+  GtkTreeModel     *model;
+  GtkTreeIter       iter;
+  const gchar      *new_name;
+
+  g_return_if_fail (time_out != NULL);
+
+  view = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-list");
+  entry = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-entry");
+  if (view == NULL || entry == NULL)
+    return;
+
+  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (view));
+  if (!gtk_tree_selection_get_selected (selection, &model, &iter))
+    return;
+
+  new_name = gtk_entry_get_text (GTK_ENTRY (entry));
+  if (new_name == NULL || *new_name == '\0')
+    return;
+
+  gtk_list_store_set (GTK_LIST_STORE (model), &iter, 0, new_name, -1);
+  gtk_entry_set_text (GTK_ENTRY (entry), "");
+  time_out_focus_app_sync (time_out);
+}
+
+static void
+time_out_focus_app_delete_clicked (GtkButton     *button,
+                                   TimeOutPlugin *time_out)
+{
+  GtkWidget        *view;
+  GtkTreeSelection *selection;
+  GtkTreeModel     *model;
+  GtkTreeIter       iter;
+
+  g_return_if_fail (time_out != NULL);
+
+  view = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-list");
+  if (view == NULL)
+    return;
+
+  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (view));
+  if (gtk_tree_selection_get_selected (selection, &model, &iter))
+    gtk_list_store_remove (GTK_LIST_STORE (model), &iter);
+
+  time_out_focus_app_sync (time_out);
 }
 
 
@@ -1959,6 +2350,8 @@ time_out_break_action_changed (GtkComboBox *combo,
                                TimeOutPlugin *time_out)
 {
   GtkWidget *filebutton;
+  GtkWidget *hint;
+  GtkWidget *check;
 
   g_return_if_fail (GTK_IS_COMBO_BOX (combo));
   g_return_if_fail (time_out != NULL);
@@ -1968,6 +2361,23 @@ time_out_break_action_changed (GtkComboBox *combo,
   filebutton = g_object_get_data (G_OBJECT (time_out->plugin), "break-image-filebutton");
   if (filebutton != NULL)
     gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
+
+  filebutton = g_object_get_data (G_OBJECT (time_out->plugin), "break-video-filebutton");
+  if (filebutton != NULL)
+    gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_VIDEO);
+
+  hint = g_object_get_data (G_OBJECT (time_out->plugin), "break-video-hint");
+  if (hint != NULL)
+    gtk_widget_set_sensitive (hint, time_out->break_action == BREAK_ACTION_VIDEO);
+
+  /* "Nothing" only makes sense with a command to run, so picking it turns the
+   * command switch on instead of leaving the user with a silent no-op. */
+  if (time_out->break_action == BREAK_ACTION_NONE)
+    {
+      check = g_object_get_data (G_OBJECT (time_out->plugin), "break-command-check");
+      if (check != NULL && !gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (check)))
+        gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (check), TRUE);
+    }
 
   time_out_save_settings (time_out);
 }
@@ -1985,6 +2395,23 @@ time_out_image_file_set (GtkFileChooserButton *button,
   filename = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER (button));
   g_free (time_out->break_image_path);
   time_out->break_image_path = filename;
+  time_out_save_settings (time_out);
+}
+
+
+static void
+time_out_video_file_set (GtkFileChooserButton *button,
+                         TimeOutPlugin        *time_out)
+{
+  gchar *filename;
+
+  g_return_if_fail (GTK_IS_FILE_CHOOSER_BUTTON (button));
+  g_return_if_fail (time_out != NULL);
+
+  filename = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER (button));
+  g_free (time_out->break_video_path);
+  time_out->break_video_path = filename;
+  time_out_save_settings (time_out);
 }
 
 
@@ -2009,6 +2436,60 @@ time_out_fade_in_toggled (GtkToggleButton *toggle_button,
   g_return_if_fail (time_out != NULL);
 
   time_out->fade_in = gtk_toggle_button_get_active (toggle_button);
+
+  time_out_save_settings (time_out);
+}
+
+
+/* Keep the command row in sync with the switch: an empty, insensitive entry
+ * is a clear "nothing will run" signal. */
+static void
+time_out_break_command_update_sensitivity (TimeOutPlugin *time_out)
+{
+  GtkWidget *widget;
+
+  widget = g_object_get_data (G_OBJECT (time_out->plugin), "break-command-entry");
+  if (widget != NULL)
+    gtk_widget_set_sensitive (widget, time_out->break_command_enabled);
+
+  widget = g_object_get_data (G_OBJECT (time_out->plugin), "break-command-label");
+  if (widget != NULL)
+    gtk_widget_set_sensitive (widget, time_out->break_command_enabled);
+}
+
+
+static void
+time_out_break_command_toggled (GtkToggleButton *toggle_button,
+                                TimeOutPlugin   *time_out)
+{
+  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->break_command_enabled = gtk_toggle_button_get_active (toggle_button);
+
+  time_out_break_command_update_sensitivity (time_out);
+  time_out_save_settings (time_out);
+}
+
+
+static void
+time_out_break_command_changed (GtkEditable   *editable,
+                                TimeOutPlugin *time_out)
+{
+  const gchar *text;
+
+  g_return_if_fail (GTK_IS_EDITABLE (editable));
+  g_return_if_fail (time_out != NULL);
+
+  text = gtk_entry_get_text (GTK_ENTRY (editable));
+
+  /* Typing is a stream of changes; only touch the stored string when it
+   * actually differs, and never store an empty string as a command. */
+  if (g_strcmp0 (time_out->break_command, text) == 0)
+    return;
+
+  g_free (time_out->break_command);
+  time_out->break_command = (text != NULL && *text != '\0') ? g_strdup (text) : NULL;
 
   time_out_save_settings (time_out);
 }
@@ -2381,12 +2862,16 @@ time_out_load_settings (TimeOutPlugin *time_out)
   gboolean focus_detect_fullscreen = DEFAULT_FOCUS_DETECT_FULLSCREEN;
   gboolean focus_detect_apps = DEFAULT_FOCUS_DETECT_APPS;
   gboolean focus_detect_lock = DEFAULT_FOCUS_DETECT_LOCK;
+  gboolean focus_detect_audio = DEFAULT_FOCUS_DETECT_AUDIO;
   gchar   *focus_app_list = NULL;
   gboolean strict_mode = DEFAULT_STRICT_MODE;
   gint     idle_threshold_seconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
   gint     prebreak_seconds = DEFAULT_PREBREAK_SECONDS;
   gint     break_action = DEFAULT_BREAK_ACTION;
   gchar   *break_image_path = NULL;
+  gchar   *break_video_path = NULL;
+  gboolean break_command_enabled = DEFAULT_BREAK_COMMAND_ENABLED;
+  gchar   *break_command = NULL;
   gint     skip_disable_seconds = DEFAULT_SKIP_DISABLE_SECONDS;
   gboolean fade_in = DEFAULT_FADE_IN;
   gint     fade_in_duration_ms = DEFAULT_FADE_IN_DURATION_MS;
@@ -2444,12 +2929,16 @@ time_out_load_settings (TimeOutPlugin *time_out)
           focus_detect_fullscreen = xfce_rc_read_bool_entry (rc, "chronoguard-focus-detect-fullscreen", focus_detect_fullscreen);
           focus_detect_apps = xfce_rc_read_bool_entry (rc, "chronoguard-focus-detect-apps", focus_detect_apps);
           focus_detect_lock = xfce_rc_read_bool_entry (rc, "chronoguard-focus-detect-lock", focus_detect_lock);
+          focus_detect_audio = xfce_rc_read_bool_entry (rc, "chronoguard-focus-detect-audio", focus_detect_audio);
           focus_app_list = g_strdup (xfce_rc_read_entry (rc, "chronoguard-focus-app-list", ""));
           strict_mode = xfce_rc_read_bool_entry (rc, "chronoguard-strict-mode", strict_mode);
           idle_threshold_seconds = xfce_rc_read_int_entry (rc, "chronoguard-idle-threshold-seconds", idle_threshold_seconds);
           prebreak_seconds = xfce_rc_read_int_entry (rc, "chronoguard-prebreak-seconds", prebreak_seconds);
           break_action = xfce_rc_read_int_entry (rc, "chronoguard-break-action", break_action);
           break_image_path = g_strdup (xfce_rc_read_entry (rc, "break-image-path", ""));
+          break_video_path = g_strdup (xfce_rc_read_entry (rc, "break-video-path", ""));
+          break_command_enabled = xfce_rc_read_bool_entry (rc, "chronoguard-break-command-enabled", break_command_enabled);
+          break_command = g_strdup (xfce_rc_read_entry (rc, "break-command", ""));
           skip_disable_seconds = xfce_rc_read_int_entry (rc, "chronoguard-skip-disable-seconds", skip_disable_seconds);
           fade_in = xfce_rc_read_bool_entry (rc, "chronoguard-fade-in", fade_in);
           fade_in_duration_ms = xfce_rc_read_int_entry (rc, "chronoguard-fade-in-duration-ms", fade_in_duration_ms);
@@ -2493,6 +2982,7 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->focus_detect_fullscreen = focus_detect_fullscreen;
   time_out->focus_detect_apps = focus_detect_apps;
   time_out->focus_detect_screen_lock = focus_detect_lock;
+  time_out->focus_detect_audio = focus_detect_audio;
   g_free (time_out->focus_app_list);
   /* Keep the editable list in sync with the built-in defaults: a new default
    * app should take effect for existing users who never touched the list. */
@@ -2510,6 +3000,15 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->break_image_path = (break_image_path != NULL && *break_image_path != '\0')
                                  ? break_image_path
                                  : NULL;
+  g_free (time_out->break_video_path);
+  time_out->break_video_path = (break_video_path != NULL && *break_video_path != '\0')
+                                 ? break_video_path
+                                 : NULL;
+  time_out->break_command_enabled = break_command_enabled;
+  g_free (time_out->break_command);
+  time_out->break_command = (break_command != NULL && *break_command != '\0')
+                              ? break_command
+                              : NULL;
   time_out->skip_disable_seconds = skip_disable_seconds;
   time_out->fade_in = fade_in;
   time_out->fade_in_duration_ms = fade_in_duration_ms;
@@ -2524,6 +3023,24 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->reminder_countdown_mode = reminder_countdown_mode;
   time_out->resume_screensaver = resume_screensaver;
   time_out->resume_idle_seconds = resume_idle_seconds;
+
+  /* One line that makes "my settings are ignored" diagnosable from outside.
+   * Every value here is what the running plugin will actually use, so a
+   * mismatch with the file points straight at the loading path. */
+  CG_DEBUG ("settings loaded: break=%ds lock=%ds postpone=%ds idle=%s/%ds "
+       "focus=%s fullscreen=%d apps=%d lock=%d audio=%d action=%d "
+       "prebreak=%ds fade=%d/%dms cmd=%d/\"%s\"",
+       time_out->break_countdown_seconds, time_out->lock_countdown_seconds,
+       time_out->postpone_countdown_seconds,
+       time_out->idle_detection ? "on" : "off",
+       time_out->idle_threshold_seconds,
+       time_out->focus_detection ? "on" : "off",
+       time_out->focus_detect_fullscreen, time_out->focus_detect_apps,
+       time_out->focus_detect_screen_lock, time_out->focus_detect_audio,
+       time_out->break_action, time_out->prebreak_seconds,
+       time_out->fade_in, time_out->fade_in_duration_ms,
+       time_out->break_command_enabled,
+       time_out->break_command != NULL ? time_out->break_command : "");
 
   /* The break window keeps its own language, separate from the UI language. */
   if (break_window_language < TIME_OUT_LANG_AUTO ||
@@ -2611,6 +3128,7 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_bool_entry (rc, "chronoguard-focus-detect-fullscreen", time_out->focus_detect_fullscreen);
           xfce_rc_write_bool_entry (rc, "chronoguard-focus-detect-apps", time_out->focus_detect_apps);
           xfce_rc_write_bool_entry (rc, "chronoguard-focus-detect-lock", time_out->focus_detect_screen_lock);
+          xfce_rc_write_bool_entry (rc, "chronoguard-focus-detect-audio", time_out->focus_detect_audio);
           xfce_rc_write_entry (rc, "chronoguard-focus-app-list",
                                time_out->focus_app_list != NULL ? time_out->focus_app_list : "");
           xfce_rc_write_bool_entry (rc, "chronoguard-strict-mode", time_out->strict_mode);
@@ -2619,6 +3137,11 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_int_entry (rc, "chronoguard-break-action", time_out->break_action);
           xfce_rc_write_entry (rc, "break-image-path",
                                time_out->break_image_path != NULL ? time_out->break_image_path : "");
+          xfce_rc_write_entry (rc, "break-video-path",
+                               time_out->break_video_path != NULL ? time_out->break_video_path : "");
+          xfce_rc_write_bool_entry (rc, "chronoguard-break-command-enabled", time_out->break_command_enabled);
+          xfce_rc_write_entry (rc, "break-command",
+                               time_out->break_command != NULL ? time_out->break_command : "");
           xfce_rc_write_int_entry (rc, "chronoguard-skip-disable-seconds", time_out->skip_disable_seconds);
           xfce_rc_write_bool_entry (rc, "chronoguard-fade-in", time_out->fade_in);
           xfce_rc_write_int_entry (rc, "chronoguard-fade-in-duration-ms", time_out->fade_in_duration_ms);
@@ -2716,6 +3239,18 @@ time_out_check_idle (gpointer user_data)
         time_out->pause_reasons |= PAUSE_REASON_IDLE;
       else
         time_out->pause_reasons &= ~PAUSE_REASON_IDLE;
+
+      /* Log only on a transition, not once per second: the reported symptom
+       * "it pauses after five minutes whatever I set" is exactly what the
+       * threshold and the raw idle time answer. */
+      if ((time_out->pause_reasons & PAUSE_REASON_IDLE) &&
+          !(old_reasons & PAUSE_REASON_IDLE))
+        CG_DEBUG ("idle %d s >= threshold %d s -> pausing the break countdown",
+             idle_seconds, time_out->idle_threshold_seconds);
+      else if (!(time_out->pause_reasons & PAUSE_REASON_IDLE) &&
+               (old_reasons & PAUSE_REASON_IDLE))
+        CG_DEBUG ("idle %d s < threshold %d s -> resuming the break countdown",
+             idle_seconds, time_out->idle_threshold_seconds);
     }
   else
     time_out->pause_reasons &= ~PAUSE_REASON_IDLE;
@@ -2725,14 +3260,15 @@ time_out_check_idle (gpointer user_data)
       chronoguard_focus_is_busy (time_out->focus_app_list,
                                  time_out->focus_detect_fullscreen,
                                  time_out->focus_detect_apps,
-                                 time_out->focus_detect_screen_lock))
+                                 time_out->focus_detect_screen_lock,
+                                 time_out->focus_detect_audio))
     time_out->pause_reasons |= PAUSE_REASON_FOCUS;
   else
     time_out->pause_reasons &= ~PAUSE_REASON_FOCUS;
 
   if (time_out->pause_reasons != old_reasons)
     {
-      DBG ("pause reasons changed 0x%x -> 0x%x", old_reasons,
+      CG_DEBUG ("pause reasons changed 0x%x -> 0x%x", old_reasons,
            time_out->pause_reasons);
       time_out_reconcile_pause (time_out);
     }
@@ -2758,7 +3294,8 @@ time_out_is_screen_busy (gpointer user_data)
   return chronoguard_focus_is_busy (time_out->focus_app_list,
                                     time_out->focus_detect_fullscreen,
                                     time_out->focus_detect_apps,
-                                    time_out->focus_detect_screen_lock);
+                                    time_out->focus_detect_screen_lock,
+                                    time_out->focus_detect_audio);
 }
 
 
@@ -3034,7 +3571,7 @@ time_out_start_break_countdown (TimeOutPlugin *time_out,
                                 gint           seconds)
 {
   g_return_if_fail (time_out != NULL);
-  DBG("starting break countdown");
+  CG_DEBUG ("starting break countdown");
 
   if (G_UNLIKELY (!time_out->enabled))
     return;
@@ -3072,7 +3609,7 @@ static void
 time_out_start_lock_countdown (TimeOutPlugin *time_out)
 {
   g_return_if_fail (time_out != NULL);
-  DBG("starting lock countdown");
+  CG_DEBUG ("starting lock countdown");
 
   /* A break is starting: dismiss any pending pre-break notice */
   time_out_dismiss_prebreak (time_out);
@@ -3157,7 +3694,27 @@ time_out_start_lock_countdown (TimeOutPlugin *time_out)
       time_out_lock_screen_set_opacity (time_out->lock_screen, 1.0);
     }
 
-  /* Choose what to show/start during the break */
+  /* Choose what to show/start during the break. The command is started first
+   * so that a slow-to-launch action (a video player, a screensaver round trip)
+   * cannot delay it. */
+  if (time_out->break_command_enabled)
+    time_out_run_break_command (time_out);
+
+  /* "Nothing on screen" is only honoured when there really is a command to
+   * run; with the switch off or the command empty the break would be a silent
+   * no-op, so the normal window is shown instead. */
+  if (time_out->break_action == BREAK_ACTION_NONE &&
+      time_out->break_command_enabled &&
+      time_out->break_command != NULL && *time_out->break_command != '\0')
+    {
+      /* The command is the whole break. The lock countdown still runs, but
+       * there is no window to show and no Resume button, so the break has to
+       * end by itself - the same situation as a video break, handled in
+       * time_out_lock_countdown_finish(). */
+      CG_DEBUG ("break action is 'nothing'; running headless break");
+      return;
+    }
+
   if (time_out->break_action == BREAK_ACTION_SCREENSAVER)
     {
       /* Ask the desktop's screensaver to activate; the plugin window is
@@ -3170,6 +3727,16 @@ time_out_start_lock_countdown (TimeOutPlugin *time_out)
       time_out_lock_screen_set_background_image (time_out->lock_screen,
                                                  time_out->break_image_path);
     }
+  else if (time_out->break_action == BREAK_ACTION_VIDEO &&
+           time_out->break_video_path != NULL)
+    {
+      /* A fullscreen video player replaces the lock-screen overlay so the
+       * clip (e.g. an eye-exercise video) is actually visible. The lock
+       * countdown keeps running; its finish handler stops the player. If no
+       * file was chosen we fall through to the normal lock-screen window. */
+      time_out_start_video (time_out);
+      return;
+    }
 
   /* Display the lock screen. If the keyboard is already grabbed (screen saver
    * or lock screen active), show() returns FALSE: skip this break quietly and
@@ -3177,7 +3744,7 @@ time_out_start_lock_countdown (TimeOutPlugin *time_out)
   if (!time_out_lock_screen_show (time_out->lock_screen,
                                   time_out->lock_countdown_seconds))
     {
-      DBG ("screen is locked; skipping break");
+      CG_DEBUG ("screen is locked; skipping break");
       time_out_stop_lock_countdown (time_out);
       time_out_start_break_countdown (time_out, time_out->break_countdown_seconds);
       return;
@@ -3199,7 +3766,7 @@ static void
 time_out_stop_break_countdown (TimeOutPlugin *time_out)
 {
   g_return_if_fail (time_out != NULL);
-  DBG("stopping break countdown");
+  CG_DEBUG ("stopping break countdown");
 
   /* Stop the countdown */
   time_out_countdown_stop (time_out->break_countdown);
@@ -3211,7 +3778,10 @@ static void
 time_out_stop_lock_countdown (TimeOutPlugin *time_out)
 {
   g_return_if_fail (time_out != NULL);
-  DBG("stopping lock countdown");
+  CG_DEBUG ("stopping lock countdown");
+
+  /* Stop a break video player if one was launched */
+  time_out_stop_video (time_out);
 
   /* Stop any break-start timers */
   if (time_out->skip_disable_timeout_id != 0)
@@ -3402,17 +3972,206 @@ time_out_lock_countdown_update (TimeOutCountdown *countdown,
 
 
 /* Ask the desktop's screensaver to take over the screen. Used both by the
- * "Start screensaver" break action and by the still-idle auto-resume path. */
+ * "Start screensaver" break action and by the still-idle auto-resume path.
+ *
+ * `xset s activate` only forces the X server's own blanking, which is a
+ * different mechanism from the screensaver daemon: measured on XFCE 4.20 the
+ * X11 state flipped to ScreenSaverOn while xfce4-screensaver kept reporting
+ * GetActive() == false, i.e. nothing was actually covering the desktop and no
+ * lock happened. The daemon's D-Bus interface is the way to really start it,
+ * so that is tried first and `xset` is kept as a last resort for a bare X
+ * session without a screensaver service. */
 static void
 time_out_start_screensaver (void)
 {
-  GError *error = NULL;
+  GDBusConnection *bus;
+  GVariant        *reply;
+  GError          *error = NULL;
+  gboolean         activated = FALSE;
+
+  bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
+  if (bus != NULL)
+    {
+      /* Lock() is preferred over SetActive(TRUE): it also locks the session,
+       * which is what "keep the screen covered" has to mean after a break. */
+      reply = g_dbus_connection_call_sync (
+          bus, "org.xfce.ScreenSaver", "/org/xfce/ScreenSaver",
+          "org.xfce.ScreenSaver", "Lock", NULL, NULL,
+          G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, NULL, &error);
+
+      if (reply == NULL)
+        {
+          g_clear_error (&error);
+          reply = g_dbus_connection_call_sync (
+              bus, "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver",
+              "org.gnome.ScreenSaver", "Lock", NULL, NULL,
+              G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, NULL, &error);
+        }
+
+      if (reply != NULL)
+        {
+          activated = TRUE;
+          g_variant_unref (reply);
+        }
+      else
+        {
+          CG_DEBUG ("no screensaver service answered Lock(): %s",
+                    error != NULL ? error->message : "unknown error");
+          g_clear_error (&error);
+        }
+
+      g_object_unref (bus);
+    }
+
+  if (activated)
+    return;
 
   if (!g_spawn_command_line_async ("xset s activate", &error))
     {
       g_warning ("Failed to start screensaver: %s",
                  error != NULL ? error->message : "unknown error");
       g_clear_error (&error);
+    }
+}
+
+
+/* Run the user's break command. This is deliberately fire-and-forget: the
+ * command may be a long-running helper (a lamp driver, a music player), so its
+ * exit is not watched and its output is discarded. A shell is used so that
+ * pipes, quoting and environment expansion behave the way the user expects
+ * from a terminal. */
+static void
+time_out_run_break_command (TimeOutPlugin *time_out)
+{
+  GError *error = NULL;
+
+  g_return_if_fail (time_out != NULL);
+
+  if (!time_out->break_command_enabled)
+    return;
+
+  if (time_out->break_command == NULL || *time_out->break_command == '\0')
+    {
+      CG_DEBUG ("break command enabled but empty; nothing to run");
+      return;
+    }
+
+  CG_DEBUG ("running break command: %s", time_out->break_command);
+
+  if (!g_spawn_command_line_async (time_out->break_command, &error))
+    {
+      /* A broken command must not break the break itself. */
+      g_warning ("Failed to run break command \"%s\": %s",
+                 time_out->break_command,
+                 error != NULL ? error->message : "unknown error");
+      g_clear_error (&error);
+    }
+}
+
+
+/* Launch a fullscreen video player for the "Play a video" break action.
+ * mpv is preferred (quiet, loops the file, and can be stopped by PID when the
+ * break ends); vlc and ffplay are fallbacks, and the desktop's default video
+ * handler is the last resort. The player replaces the lock-screen overlay so
+ * the video is actually visible (e.g. an eye-exercise clip). */
+static void
+time_out_start_video (TimeOutPlugin *time_out)
+{
+  const gchar   *path;
+  gchar         *player = NULL;
+  const gchar   *candidates[] = { "mpv", "vlc", "ffplay", NULL };
+  GPtrArray     *args;
+  GError        *error = NULL;
+  GPid           pid = 0;
+  gint           i;
+
+  g_return_if_fail (time_out != NULL);
+
+  /* Never stack two players. */
+  time_out_stop_video (time_out);
+
+  path = time_out->break_video_path;
+  if (path == NULL || *path == '\0')
+    {
+      g_warning ("No video file configured for the break video action");
+      return;
+    }
+
+  for (i = 0; candidates[i] != NULL; i++)
+    {
+      player = g_find_program_in_path (candidates[i]);
+      if (player != NULL)
+        break;
+    }
+
+  if (player != NULL)
+    {
+      args = g_ptr_array_new_with_free_func (g_free);
+      g_ptr_array_add (args, g_strdup (player));
+      if (g_strstr_len (player, -1, "mpv") != NULL)
+        {
+          g_ptr_array_add (args, g_strdup ("--fullscreen"));
+          g_ptr_array_add (args, g_strdup ("--loop-file=inf"));
+          g_ptr_array_add (args, g_strdup ("--no-osd-bar"));
+          g_ptr_array_add (args, g_strdup ("--force-window=yes"));
+        }
+      else if (g_strstr_len (player, -1, "vlc") != NULL)
+        {
+          g_ptr_array_add (args, g_strdup ("--fullscreen"));
+          g_ptr_array_add (args, g_strdup ("--loop"));
+          g_ptr_array_add (args, g_strdup ("--no-video-title-show"));
+        }
+      else
+        {
+          g_ptr_array_add (args, g_strdup ("-fs"));
+          g_ptr_array_add (args, g_strdup ("-loop"));
+          g_ptr_array_add (args, g_strdup ("0"));
+        }
+      g_ptr_array_add (args, g_strdup (path));
+      g_ptr_array_add (args, NULL);
+
+      if (!g_spawn_async (NULL, (gchar **) args->pdata, NULL,
+                          G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
+                          NULL, NULL, &pid, &error))
+        {
+          g_warning ("Failed to start video player: %s",
+                     error != NULL ? error->message : "unknown error");
+          g_clear_error (&error);
+          pid = 0;
+        }
+      g_ptr_array_free (args, TRUE);
+      g_free (player);
+    }
+
+  if (pid > 0)
+    time_out->video_player_pid = pid;
+  else
+    {
+      /* Last resort: hand the file to the desktop's default video app. */
+      gchar *argv[] = { (gchar *) "xdg-open", (gchar *) path, NULL };
+      if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+                          NULL, NULL, NULL, &error))
+        {
+          g_warning ("Failed to open break video: %s",
+                     error != NULL ? error->message : "unknown error");
+          g_clear_error (&error);
+        }
+    }
+}
+
+
+/* Terminate the external player started for a video break. Safe when no
+ * player is running (the common case for the other break actions). */
+static void
+time_out_stop_video (TimeOutPlugin *time_out)
+{
+  g_return_if_fail (time_out != NULL);
+
+  if (time_out->video_player_pid > 0)
+    {
+      kill (time_out->video_player_pid, SIGTERM);
+      g_spawn_close_pid (time_out->video_player_pid);
+      time_out->video_player_pid = 0;
     }
 }
 
@@ -3429,6 +4188,21 @@ time_out_lock_countdown_finish (TimeOutCountdown *countdown,
   g_return_if_fail (TIME_OUT_IS_COUNTDOWN (countdown));
   g_return_if_fail (time_out != NULL);
 
+  /* A video break has no overlay window with a Resume button, so it must end
+   * automatically regardless of the auto-resume switch (otherwise the player
+   * would keep running with no way for the user to dismiss it). A "nothing"
+   * break has no window at all and needs the same treatment - but only when it
+   * really ran headless; with no command it fell back to the normal window. */
+  if (time_out->break_action == BREAK_ACTION_VIDEO ||
+      (time_out->break_action == BREAK_ACTION_NONE &&
+       time_out->break_command_enabled &&
+       time_out->break_command != NULL && *time_out->break_command != '\0'))
+    {
+      time_out_stop_lock_countdown (time_out);
+      time_out_start_break_countdown (time_out, time_out->break_countdown_seconds);
+      return;
+    }
+
   if (time_out->auto_resume)
   {
     gboolean still_away = FALSE;
@@ -3440,7 +4214,7 @@ time_out_lock_countdown_finish (TimeOutCountdown *countdown,
         gint idle_seconds = time_out_idle_get_seconds ();
 
         still_away = idle_seconds >= time_out->resume_idle_seconds;
-        DBG ("break over, idle %d s (threshold %d s) -> %s",
+        CG_DEBUG ("break over, idle %d s (threshold %d s) -> %s",
              idle_seconds, time_out->resume_idle_seconds,
              still_away ? "keep screen covered" : "resume work");
       }
@@ -3451,7 +4225,7 @@ time_out_lock_countdown_finish (TimeOutCountdown *countdown,
     if (still_away)
       {
         time_out_start_screensaver ();
-        DBG ("still idle after the break; screensaver started");
+        CG_DEBUG ("still idle after the break; screensaver started");
       }
 
     /* Start break countdown */

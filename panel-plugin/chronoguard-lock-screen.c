@@ -40,6 +40,7 @@ static gint     time_out_lock_screen_grab_seat     (GdkSeat                *seat
                                                     GtkWidget              *window);
 static gboolean time_out_lock_screen_can_grab_seat (GdkSeat                *seat);
 static void     time_out_lock_screen_place_window  (TimeOutLockScreen      *lock_screen);
+static void     time_out_lock_screen_fit_height    (TimeOutLockScreen      *lock_screen);
 static void     time_out_lock_screen_apply_image_css (GtkWidget            *window,
                                                       const gchar          *css);
 static void     time_out_lock_screen_set_image_content_style (TimeOutLockScreen *lock_screen,
@@ -174,6 +175,7 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   GdkPixbuf       *pixbuf;
   GtkWidget       *vbox;
   GtkWidget       *button_box;
+  GtkWidget       *spacer;
   GtkCssProvider  *provider;
   cairo_surface_t *surface;
   gint             scale_factor, size;
@@ -193,9 +195,13 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   lock_screen->message_text = NULL;
   lock_screen->message_index = -1;
 
-  /* Create information window */
+  /* Create information window. The width is fixed for a stable reading
+   * rhythm; the height is measured from the content in place_window() (icon,
+   * countdown, message, progress bar, one button row). A fixed 320px height
+   * used to be taller than the content, and the button row absorbed the
+   * leftover space, which made a lone button look like a tall blank panel. */
   lock_screen->window = g_object_new (GTK_TYPE_WINDOW, "type", GTK_WINDOW_POPUP, NULL);
-  gtk_window_set_default_size (GTK_WINDOW (lock_screen->window), 360, 320);
+  gtk_window_set_default_size (GTK_WINDOW (lock_screen->window), 360, 200);
   gtk_widget_realize (lock_screen->window);
 
   /* Create layout box */
@@ -267,32 +273,55 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   gtk_box_pack_start (GTK_BOX (vbox), lock_screen->progress, FALSE, FALSE, 0);
   gtk_widget_show (lock_screen->progress);
 
-  /* Create box for buttons */
+  /* Button row. Two things used to go wrong here: the row itself was packed
+   * with expand=TRUE, so it swallowed every pixel of free space below the
+   * progress bar, and each button was packed with expand+fill in both
+   * directions, so a lone visible button became a tall blank block with its
+   * label floating in the middle.
+   *
+   * Now a spacer absorbs the slack, the row keeps its natural height and is
+   * pinned to the bottom, and the buttons size themselves from their labels
+   * (no fixed width, so four short labels still fit inside a 360px window).
+   * The row is centred and inset so the buttons never touch the frame. */
+  spacer = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_box_pack_start (GTK_BOX (vbox), spacer, TRUE, TRUE, 0);
+  gtk_widget_show (spacer);
+
   button_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
-  gtk_box_set_homogeneous (GTK_BOX (button_box), TRUE);
-  gtk_box_pack_start (GTK_BOX (vbox), button_box, TRUE, TRUE, 0);
+  gtk_box_set_homogeneous (GTK_BOX (button_box), FALSE);
+  gtk_widget_set_margin_start (button_box, 8);
+  gtk_widget_set_margin_end (button_box, 8);
+  gtk_widget_set_margin_top (button_box, 4);
+  gtk_widget_set_margin_bottom (button_box, 2);
+  gtk_box_pack_end (GTK_BOX (vbox), button_box, FALSE, FALSE, 0);
+  gtk_widget_set_halign (button_box, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign (button_box, GTK_ALIGN_END);
   gtk_widget_show (button_box);
 
   /* Create postpone button (label set by apply_language) */
   lock_screen->postpone_button = gtk_button_new ();
-  gtk_box_pack_start (GTK_BOX (button_box), lock_screen->postpone_button, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (button_box), lock_screen->postpone_button, FALSE, FALSE, 0);
+  gtk_widget_set_valign (lock_screen->postpone_button, GTK_ALIGN_CENTER);
   g_signal_connect (G_OBJECT (lock_screen->postpone_button), "clicked", G_CALLBACK (time_out_lock_screen_postpone), lock_screen);
   gtk_widget_show (lock_screen->postpone_button);
 
   /* Create lock button */
   lock_screen->lock_button = gtk_button_new ();
-  gtk_box_pack_end (GTK_BOX (button_box), lock_screen->lock_button, TRUE, TRUE, 0);
+  gtk_box_pack_end (GTK_BOX (button_box), lock_screen->lock_button, FALSE, FALSE, 0);
+  gtk_widget_set_valign (lock_screen->lock_button, GTK_ALIGN_CENTER);
   g_signal_connect (G_OBJECT (lock_screen->lock_button), "clicked", G_CALLBACK (time_out_lock_screen_lock), lock_screen);
   gtk_widget_show (lock_screen->lock_button);
 
   /* Create resume button */
   lock_screen->resume_button = gtk_button_new ();
-  gtk_box_pack_start (GTK_BOX (button_box), lock_screen->resume_button, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (button_box), lock_screen->resume_button, FALSE, FALSE, 0);
+  gtk_widget_set_valign (lock_screen->resume_button, GTK_ALIGN_CENTER);
   g_signal_connect (G_OBJECT (lock_screen->resume_button), "clicked", G_CALLBACK (time_out_lock_screen_resume), lock_screen);
 
   /* Create cancel button (only visible during the cancel window) */
   lock_screen->cancel_button = gtk_button_new ();
-  gtk_box_pack_start (GTK_BOX (button_box), lock_screen->cancel_button, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (button_box), lock_screen->cancel_button, FALSE, FALSE, 0);
+  gtk_widget_set_valign (lock_screen->cancel_button, GTK_ALIGN_CENTER);
   g_signal_connect (G_OBJECT (lock_screen->cancel_button), "clicked", G_CALLBACK (time_out_lock_screen_cancel), lock_screen);
   gtk_widget_hide (lock_screen->cancel_button);
 
@@ -499,6 +528,28 @@ time_out_lock_screen_set_language (TimeOutLockScreen *lock_screen,
 
 
 
+/* Size the small window from its content: fixed width, natural height. The
+ * height used to be hard-coded to 320px, which was more than the content
+ * needed; the surplus went to the button row and turned a single button into
+ * a tall blank panel. Called both before centering and again after the
+ * message label is (re)applied on show, so late text is never clipped. */
+static void
+time_out_lock_screen_fit_height (TimeOutLockScreen *lock_screen)
+{
+  const gint    width = 360;
+  gint          height;
+  GtkRequisition minimum;
+
+  g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  gtk_widget_get_preferred_size (lock_screen->content_box, &minimum, NULL);
+  /* gtk_window_resize() asserts on a non-positive height, so clamp. */
+  height = MAX (minimum.height, 1);
+
+  gtk_window_set_default_size (GTK_WINDOW (lock_screen->window), width, height);
+  gtk_window_resize (GTK_WINDOW (lock_screen->window), width, height);
+}
+
 /* Position the break window.
  * - Normal mode: center the small window on the active monitor (upstream behavior).
  * - Image mode: the main window (time + buttons) fills the primary monitor with
@@ -525,7 +576,7 @@ time_out_lock_screen_place_window (TimeOutLockScreen *lock_screen)
        * been full-screen in image mode), then center it. */
       gtk_widget_set_halign (lock_screen->content_box, GTK_ALIGN_FILL);
       gtk_widget_set_valign (lock_screen->content_box, GTK_ALIGN_FILL);
-      gtk_window_resize (GTK_WINDOW (lock_screen->window), 360, 320);
+      time_out_lock_screen_fit_height (lock_screen);
       xfce_gtk_window_center_on_active_screen (GTK_WINDOW (lock_screen->window));
       return;
     }
@@ -676,6 +727,11 @@ time_out_lock_screen_show (TimeOutLockScreen *lock_screen, gint max_sec)
       gtk_label_set_text (GTK_LABEL (lock_screen->message_label), "");
       gtk_widget_hide (lock_screen->message_label);
     }
+
+  /* If the message label only became visible now, the window was sized
+   * without it. Grow the window so the text is never clipped. */
+  if (!lock_screen->image_fullscreen)
+    time_out_lock_screen_fit_height (lock_screen);
 
   /* Grab keyboard. Remember whether we actually hold it so hide()/finalize()
    * never release a grab that belongs to another program. */

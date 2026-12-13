@@ -11,13 +11,15 @@
  */
 
 #include "chronoguard-focus.h"
+#include "chronoguard-audio.h"
+
+#include <gio/gio.h>
 
 #ifdef HAVE_LIBX11
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/scrnsaver.h>
-#include <string.h>
 
 static Display *focus_display = NULL;
 static gboolean display_open_attempted = FALSE;
@@ -165,11 +167,73 @@ chronoguard_focus_is_fullscreen (void)
   return fullscreen;
 }
 
+/* Is the screen really covered by a screensaver / lock screen?
+ *
+ * XScreenSaverQueryInfo().state is not a reliable answer on a modern desktop.
+ * With xfce4-screensaver the X11 blanking timeout and the screensaver's own
+ * idle timeout are separate mechanisms, and measured on XFCE 4.20:
+ *
+ *   - after `xfce4-screensaver` locked the session, state was still
+ *     ScreenSaverOff (0) while the daemon's own GetActive() returned true, so
+ *     a lock went undetected and the countdown kept running behind the lock;
+ *   - after `xset s activate` (the X blank), state became ScreenSaverOn (1)
+ *     while the screensaver daemon stayed inactive, so "on" did not mean
+ *     "covered" either.
+ *
+ * So the daemon is asked first -- it is the component that knows whether a
+ * screen is actually covering the desktop -- and the X11 state is only used as
+ * a fallback when no screensaver service is reachable (bare X session, xscreensaver
+ * running without a D-Bus service, etc.). */
+static gboolean
+screen_locked_via_dbus (void)
+{
+  GDBusConnection *bus;
+  GVariant        *reply;
+  gboolean         active = FALSE;
+  GError          *error = NULL;
+
+  bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
+  if (bus == NULL)
+    return FALSE;
+
+  /* xfce4-screensaver and gnome-screensaver both expose GetActive here; the
+   * call is cheap and the result is a plain boolean. */
+  reply = g_dbus_connection_call_sync (
+      bus, "org.xfce.ScreenSaver", "/org/xfce/ScreenSaver",
+      "org.xfce.ScreenSaver", "GetActive", NULL, G_VARIANT_TYPE ("(b)"),
+      G_DBUS_CALL_FLAGS_NO_AUTO_START, 200, NULL, &error);
+
+  if (reply == NULL)
+    {
+      g_clear_error (&error);
+      reply = g_dbus_connection_call_sync (
+          bus, "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver",
+          "org.gnome.ScreenSaver", "GetActive", NULL, G_VARIANT_TYPE ("(b)"),
+          G_DBUS_CALL_FLAGS_NO_AUTO_START, 200, NULL, &error);
+    }
+
+  if (reply != NULL)
+    {
+      g_variant_get (reply, "(b)", &active);
+      g_variant_unref (reply);
+    }
+  else
+    {
+      g_clear_error (&error);
+    }
+
+  g_object_unref (bus);
+  return active;
+}
+
 gboolean
 chronoguard_focus_is_screen_locked (void)
 {
   Display          *display;
   XScreenSaverInfo  info;
+
+  if (screen_locked_via_dbus ())
+    return TRUE;
 
   display = focus_get_display ();
   if (display == NULL)
@@ -178,8 +242,9 @@ chronoguard_focus_is_screen_locked (void)
   if (!XScreenSaverQueryInfo (display, DefaultRootWindow (display), &info))
     return FALSE;
 
-  /* ScreenSaverOn means the screen saver (and therefore usually the lock
-   * screen) has taken over. ScreenSaverDisabled means it is turned off. */
+  /* Fallback only: on a plain X session this is the best signal available.
+   * See the note above for why it is not trusted when the D-Bus answer came
+   * back negative. */
   return info.state == ScreenSaverOn;
 }
 
@@ -222,45 +287,115 @@ chronoguard_focus_shutdown (void)
 #endif /* HAVE_LIBX11 */
 
 /* The default list covers the common fullscreen / meeting / media / slideshow
- * apps on Linux. Users can edit this from the Eye protection tab. */
+ * apps on Linux. Users can edit this from the Miscellaneous tab.
+ *
+ * "obs-studio" replaces the old bare "obs": because matching used to be an
+ * arbitrary substring test, "obs" also hit Obsidian and paused the countdown
+ * for a note-taking app. Matching is now token based, so short entries such
+ * as "et" (WPS Spreadsheets) can stay without colliding with "net" or
+ * "budget". Browsers are handled separately below. */
 const gchar *
 chronoguard_focus_default_list (void)
 {
-  return "zoom,teams,ms-teams,skype,meet,jitsi,obs,vlc,mpv,totem,"
+  return "zoom,teams,ms-teams,skype,meet,jitsi,obs-studio,vlc,mpv,totem,"
          "celluloid,ffplay,impress,libreoffice,wps,et,kingsoft,"
          "xpdf,evince,okular,firefox,chrome,chromium";
 }
 
-/* Pure function: split list on , ; whitespace and test each token as a
- * case-insensitive substring of class_name. */
+/* Classes that indicate a web browser. They only count as busy while
+ * fullscreen: a normal browser window is far more often a page than a
+ * meeting, and pausing for every browser foreground would make the
+ * countdown useless. */
+static const gchar * const browser_classes[] = {
+  "firefox", "chrome", "chromium", "brave", "vivaldi", "opera", NULL
+};
+
+gboolean
+chronoguard_focus_class_is_browser (const gchar *class_name)
+{
+  gint i;
+
+  if (class_name == NULL || *class_name == '\0')
+    return FALSE;
+
+  for (i = 0; browser_classes[i] != NULL; i++)
+    {
+      if (chronoguard_focus_class_matches (class_name, browser_classes[i]))
+        return TRUE;
+    }
+
+  return FALSE;
+}
+
+/* Split a class name or list entry into alphanumeric tokens. */
+static gchar **
+focus_tokenize (const gchar *text)
+{
+  gchar   *lower = g_utf8_strdown (text, -1);
+  gchar   *cur = lower;
+  GPtrArray *parts = g_ptr_array_new ();
+  gchar  **result;
+
+  while (*cur != '\0')
+    {
+      gchar *start;
+      gsize  len;
+
+      while (*cur != '\0' && !g_ascii_isalnum (*cur))
+        cur++;
+      if (*cur == '\0')
+        break;
+
+      start = cur;
+      while (*cur != '\0' && g_ascii_isalnum (*cur))
+        cur++;
+
+      len = (gsize) (cur - start);
+      g_ptr_array_add (parts, g_strndup (start, len));
+    }
+
+  g_ptr_array_add (parts, NULL);
+  result = (gchar **) g_ptr_array_free (parts, FALSE);
+  g_free (lower);
+  return result;
+}
+
+/* Pure function: tokenise both sides and require a whole-token match, so
+ * "obs" no longer hits "Obsidian" and "et" no longer hits "net".
+ * A multi-token list entry must appear as a contiguous token sequence. */
 gboolean
 chronoguard_focus_class_matches (const gchar *class_name,
                                  const gchar *list)
 {
-  gchar     **tokens;
-  gchar      *needle;
-  gboolean    matched = FALSE;
-  gint        i;
+  gchar  **class_tokens;
+  gchar  **list_tokens;
+  gboolean  matched = FALSE;
+  gint      i;
 
   if (class_name == NULL || *class_name == '\0' ||
       list == NULL || *list == '\0')
     return FALSE;
 
-  needle = g_utf8_strdown (class_name, -1);
-  tokens = g_strsplit_set (list, ",; \t\n", -1);
+  class_tokens = focus_tokenize (class_name);
+  list_tokens = focus_tokenize (list);
 
-  for (i = 0; tokens[i] != NULL && !matched; i++)
+  for (i = 0; list_tokens[i] != NULL && !matched; i++)
     {
-      gchar *token = g_utf8_strdown (tokens[i], -1);
+      gchar *needle = list_tokens[i];
+      gint   j;
 
-      if (*token != '\0' && strstr (needle, token) != NULL)
-        matched = TRUE;
+      if (*needle == '\0')
+        continue;
 
-      g_free (token);
+      for (j = 0; class_tokens[j] != NULL && !matched; j++)
+        {
+          if (g_strcmp0 (class_tokens[j], needle) == 0)
+            matched = TRUE;
+        }
     }
 
-  g_strfreev (tokens);
-  g_free (needle);
+  g_strfreev (class_tokens);
+  g_strfreev (list_tokens);
   return matched;
 }
 
@@ -268,20 +403,38 @@ gboolean
 chronoguard_focus_is_busy (const gchar *app_list,
                            gboolean     detect_fullscreen,
                            gboolean     detect_apps,
-                           gboolean     detect_screen_lock)
+                           gboolean     detect_screen_lock,
+                           gboolean     detect_audio)
 {
+  gboolean fullscreen = FALSE;
+
   if (detect_screen_lock && chronoguard_focus_is_screen_locked ())
     return TRUE;
 
-  if (detect_fullscreen && chronoguard_focus_is_fullscreen ())
+  if (detect_audio && chronoguard_audio_is_playing ())
+    return TRUE;
+
+  if (detect_fullscreen || detect_apps)
+    fullscreen = chronoguard_focus_is_fullscreen ();
+
+  if (detect_fullscreen && fullscreen)
     return TRUE;
 
   if (detect_apps)
     {
-      gchar *active_class = chronoguard_focus_get_active_class ();
-      gboolean busy;
+      gchar   *active_class = chronoguard_focus_get_active_class ();
+      gboolean busy = FALSE;
 
-      busy = chronoguard_focus_class_matches (active_class, app_list);
+      if (active_class != NULL)
+        {
+          /* A browser is only busy in fullscreen; the audio check above
+           * already covers background playback in a normal window. */
+          if (chronoguard_focus_class_is_browser (active_class))
+            busy = fullscreen;
+          else
+            busy = chronoguard_focus_class_matches (active_class, app_list);
+        }
+
       g_free (active_class);
       if (busy)
         return TRUE;

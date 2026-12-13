@@ -1171,6 +1171,22 @@ chronoguard_alarm_engine_start_alarm_full (ChronoGuardAlarmEngine *engine,
             alarm->schedule_kind, alarm->weekdays,
             alarm->start_date, alarm->end_date, alarm->time,
             0, alarm->is_utc);
+        /* -1 means the rule has no future occurrence at all: the start date is
+         * missing or in the past, no weekday is ticked for a Weekly rule, or
+         * the end date has already gone by. Clamping that to 1 second (what the
+         * generic guard below does) made such a reminder fire on the next tick
+         * and, because a schedule re-arms itself, keep firing every second.
+         * Staying disarmed is the honest outcome: the row shows "never" and the
+         * user can fix the rule. */
+        if (timeout_period < 0)
+          {
+            alarm->timeout_period_in_sec = 0;
+            alarm->timer_on = FALSE;
+            alarm->is_paused = FALSE;
+            alarm->fired = FALSE;
+            alarm->stopped_explicitly = FALSE;
+            return;
+          }
         break;
     }
 
