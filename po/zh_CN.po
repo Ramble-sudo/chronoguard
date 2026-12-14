@@ -726,6 +726,10 @@ msgstr "定时提醒"
 msgid "Miscellaneous"
 msgstr "杂项"
 
+#: panel-plugin/chronoguard.c
+msgid "Break content"
+msgstr "休息内容"
+
 #: panel-plugin/chronoguard.c:1456
 msgid "Break action"
 msgstr "休息动作"

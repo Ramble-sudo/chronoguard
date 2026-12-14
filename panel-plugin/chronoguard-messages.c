@@ -40,7 +40,9 @@
 static void
 group_free_in_array (gpointer data)
 {
-  chronoguard_messages_group_free (data);
+  /* data points inside the GArray's own block, so only the contents may be
+   * released here - not the struct. */
+  chronoguard_messages_group_clear (data);
 }
 
 /* Sort the numeric suffixes as numbers so group 10 follows group 9 instead of
@@ -79,15 +81,37 @@ chronoguard_messages_group_new (const gchar *name)
   return group;
 }
 
+/* Release the contents of a group but not the struct itself. The struct may
+ * live inside a GArray, where it is not a heap allocation of its own: calling
+ * g_free() on it is an invalid free and aborts the process. Zeroing after
+ * freeing makes a second call a no-op, which the clear func relies on. */
+void
+chronoguard_messages_group_clear (ChronoGuardMessageGroup *group)
+{
+  if (group == NULL)
+    return;
+
+  g_free (group->name);
+  group->name = NULL;
+
+  if (group->texts != NULL)
+    {
+      g_ptr_array_free (group->texts, TRUE);
+      group->texts = NULL;
+    }
+
+  group->enabled = FALSE;
+}
+
+/* Free a group allocated by chronoguard_messages_group_new(). Only for heap
+ * pointers - see the note on _group_clear(). */
 void
 chronoguard_messages_group_free (ChronoGuardMessageGroup *group)
 {
   if (group == NULL)
     return;
 
-  g_free (group->name);
-  if (group->texts != NULL)
-    g_ptr_array_free (group->texts, TRUE);
+  chronoguard_messages_group_clear (group);
   g_free (group);
 }
 

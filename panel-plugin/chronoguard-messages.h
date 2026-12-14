@@ -41,7 +41,21 @@ void    chronoguard_messages_free        (GArray         *groups);
 
 ChronoGuardMessageGroup *
         chronoguard_messages_group_new   (const gchar    *name);
+
+/* Free a group that was allocated on the heap (the struct, its name and its
+ * texts). Use this only for pointers from chronoguard_messages_group_new().
+ *
+ * A group stored inside a GArray is NOT such a pointer: it lives in the
+ * array's own block, so freeing it as a heap object corrupts the heap. For
+ * those use _group_clear(), which releases the contents and leaves the
+ * struct itself to the array. Mixing the two up is what made the plugin
+ * disappear from the panel with "free(): invalid pointer". */
 void    chronoguard_messages_group_free  (ChronoGuardMessageGroup *group);
+
+/* Release a group's contents without touching the struct. Safe to call on a
+ * group held inside a GArray (e.g. before g_array_remove_index, or in a
+ * GArray clear func). Leaves the struct zeroed so a second call is harmless. */
+void    chronoguard_messages_group_clear (ChronoGuardMessageGroup *group);
 
 /* Append every non-empty line of a UTF-8 text file to the group. Returns the
  * number of lines added, or -1 when the file could not be read. Blank lines

@@ -277,6 +277,7 @@ static void           time_out_hide_break_countdown_toggled        (GtkToggleBut
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_message_group_changed              (GtkComboBox       *combo,
                                                                    TimeOutPlugin     *time_out);
+static void           time_out_message_sync_group_widgets         (TimeOutPlugin     *time_out);
 static void           time_out_message_add_group                  (GtkButton         *button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_message_remove_group               (GtkButton         *button,
@@ -905,16 +906,12 @@ time_out_free (XfcePanelPlugin *plugin,
   /* Stop any rotation still running and release its file list. */
   time_out_stop_image_rotation (time_out);
 
-  /* Release the message groups. */
+  /* Release the message groups. The array owns its elements, so a clear
+   * func releases their contents and g_array_free releases the block; calling
+   * group_free() on an element would free a pointer that is not a heap
+   * allocation of its own. */
   if (time_out->message_groups != NULL)
     {
-      for (guint g = 0; g < time_out->message_groups->len; g++)
-        {
-          ChronoGuardMessageGroup *group =
-              &g_array_index (time_out->message_groups,
-                              ChronoGuardMessageGroup, g);
-          chronoguard_messages_group_free (group);
-        }
       g_array_free (time_out->message_groups, TRUE);
       time_out->message_groups = NULL;
     }
@@ -999,6 +996,7 @@ chronoguard_setup_textdomain (void)
    * previous code (msgids are shown untranslated). */
   xfce_textdomain (GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR, "UTF-8");
 }
+
 
 static void
 time_out_construct (XfcePanelPlugin *plugin)
@@ -1405,6 +1403,7 @@ time_out_message_groups_refresh (TimeOutPlugin *time_out)
                                      G_CALLBACK (time_out_message_group_changed),
                                      time_out);
 
+  time_out_message_sync_group_widgets (time_out);
   time_out_message_group_list_refresh (time_out);
 }
 
@@ -1423,6 +1422,59 @@ time_out_message_groups_commit (TimeOutPlugin *time_out)
   time_out_message_groups_refresh (time_out);
 }
 
+/* Point the name entry and the enabled switch at the selected group. Called
+ * whenever the selection changes, so editing a group always edits the group
+ * the user is looking at rather than whichever one was selected last. */
+static void
+time_out_message_sync_group_widgets (TimeOutPlugin *time_out)
+{
+  GtkWidget *entry;
+  GtkWidget *check;
+  gint       active;
+
+  active = GPOINTER_TO_INT (
+      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+
+  if (time_out->message_groups == NULL || active < 0 ||
+      (guint) active >= time_out->message_groups->len)
+    return;
+
+  {
+    ChronoGuardMessageGroup *group =
+        &g_array_index (time_out->message_groups, ChronoGuardMessageGroup, active);
+
+    entry = g_object_get_data (G_OBJECT (time_out->plugin),
+                               "message-group-name-entry");
+    if (entry != NULL)
+      {
+        /* Block the "changed" handler so filling the entry in does not write
+         * the name straight back as if the user had typed it. */
+        g_signal_handlers_block_by_func (entry,
+                                         G_CALLBACK (time_out_message_group_renamed),
+                                         time_out);
+        gtk_entry_set_text (GTK_ENTRY (entry),
+                            group->name != NULL ? group->name : "");
+        g_signal_handlers_unblock_by_func (entry,
+                                           G_CALLBACK (time_out_message_group_renamed),
+                                           time_out);
+      }
+
+    check = g_object_get_data (G_OBJECT (time_out->plugin),
+                               "message-group-enabled-check");
+    if (check != NULL)
+      {
+        g_signal_handlers_block_by_func (check,
+                                         G_CALLBACK (time_out_message_group_toggled),
+                                         time_out);
+        gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (check),
+                                      group->enabled);
+        g_signal_handlers_unblock_by_func (check,
+                                           G_CALLBACK (time_out_message_group_toggled),
+                                           time_out);
+      }
+  }
+}
+
 static void
 time_out_message_group_changed (GtkComboBox   *combo,
                                 TimeOutPlugin *time_out)
@@ -1431,6 +1483,7 @@ time_out_message_group_changed (GtkComboBox   *combo,
 
   g_object_set_data (G_OBJECT (time_out->plugin), "message-active-group",
                      GINT_TO_POINTER (active));
+  time_out_message_sync_group_widgets (time_out);
   time_out_message_group_list_refresh (time_out);
 }
 
@@ -1445,6 +1498,11 @@ time_out_message_add_group (GtkButton     *button,
     {
       time_out->message_groups = g_array_new (FALSE, FALSE,
                                               sizeof (ChronoGuardMessageGroup));
+      /* The array owns its elements, so tell it how to release their
+       * contents. Without this the names and texts leak when the array is
+       * freed. */
+      g_array_set_clear_func (time_out->message_groups,
+                              (GDestroyNotify) chronoguard_messages_group_clear);
     }
 
   group = chronoguard_messages_group_new (_("New group"));
@@ -1474,7 +1532,11 @@ time_out_message_remove_group (GtkButton     *button,
   {
     ChronoGuardMessageGroup *group =
         &g_array_index (time_out->message_groups, ChronoGuardMessageGroup, active);
-    chronoguard_messages_group_free (group);
+
+    /* The element lives inside the array, so release its contents and let
+     * remove_index drop the slot; group_free() would free an interior
+     * pointer and abort. */
+    chronoguard_messages_group_clear (group);
   }
   g_array_remove_index (time_out->message_groups, (guint) active);
 
@@ -2285,11 +2347,14 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_widget_show (page);
 
   /* ============================================================
-   * Tab 4: Miscellaneous (break action, image, fade-in)
+   * Tab 4: Break action (what a break shows or runs, plus fade-in)
+   *
+   * The message and busy-screen settings moved to their own tab; this one
+   * is only about the action itself.
    * ============================================================ */
   page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
   gtk_container_set_border_width (GTK_CONTAINER (page), 6);
-  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Miscellaneous")));
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page), gtk_label_new (_("Break action")));
   gtk_widget_show (page);
 
   framebox = xfce_gtk_frame_box_new (_("Break action"), &bin);
@@ -2483,6 +2548,22 @@ time_out_configure (XfcePanelPlugin *plugin,
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_fade_duration_changed), time_out);
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 9, 1, 1);
   gtk_widget_show (spin);
+
+  /* ============================================================
+   * Tab 5: Break content (messages and busy-screen detection)
+   *
+   * Split off from Miscellaneous, which had grown to three unrelated
+   * groups: what a break shows, what it says, and when it should stay
+   * out of the way. "Break action" (including the pictures and command)
+   * stays on the previous tab because those are things the break does;
+   * everything about the words on the window and about not interrupting
+   * the user lives here.
+   * ============================================================ */
+  page = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_container_set_border_width (GTK_CONTAINER (page), 6);
+  gtk_notebook_append_page (GTK_NOTEBOOK (notebook), time_out_wrap_tab (page),
+                            gtk_label_new (_("Break content")));
+  gtk_widget_show (page);
 
   /* --- Break message (moved here from Eye protection, and extended with
    * user-defined groups). --- */
