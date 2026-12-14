@@ -61,6 +61,15 @@ void               time_out_lock_screen_show_resume         (TimeOutLockScreen *
                                                              gboolean           auto_resume);
 void               time_out_lock_screen_set_message_index   (TimeOutLockScreen *lock_screen,
                                                              gint               index);
+/* Show an arbitrary text instead of a built-in message. Passing NULL clears
+ * the message. Takes precedence over set_message_index, so the caller does
+ * not have to know which source it used. */
+void               time_out_lock_screen_set_message_text    (TimeOutLockScreen *lock_screen,
+                                                             const gchar       *text);
+/* Hide or show the countdown text. The window stays, the numbers go: useful
+ * when the point of the break is to look away from the screen. */
+void               time_out_lock_screen_set_countdown_visible (TimeOutLockScreen *lock_screen,
+                                                             gboolean           visible);
 void               time_out_lock_screen_set_opacity         (TimeOutLockScreen *lock_screen,
                                                              gdouble            opacity);
 void               time_out_lock_screen_set_buttons_enabled  (TimeOutLockScreen *lock_screen,

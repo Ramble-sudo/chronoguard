@@ -956,3 +956,121 @@ msgstr "转动肩膀，轻轻活动颈部。"
 
 #~ msgid "Display next reminder countdown in the panel"
 #~ msgstr "在面板上显示最近提醒的倒计时"
+
+#: panel-plugin/chronoguard.c
+msgid "Break message"
+msgstr "休息提示"
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Show a message on the break window. Your own message groups are used when "
+"at least one of them is enabled and non-empty; otherwise the built-in "
+"messages are shown."
+msgstr ""
+"在休息窗口显示一条提示。只要已启用的自定义组里还有内容，就优先显示您自己写的；"
+"否则显示内置提示。"
+
+#: panel-plugin/chronoguard.c
+msgid "Hide the countdown on the break window"
+msgstr "隐藏休息窗口上的倒计时"
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Hides the remaining-time text only. The window still closes by itself when "
+"the break is over, so the break cannot be missed."
+msgstr ""
+"只隐藏剩余时间文字。休息结束时窗口仍会自动关闭，不会漏掉休息。"
+
+#: panel-plugin/chronoguard.c
+msgid "Message group:"
+msgstr "提示组："
+
+#: panel-plugin/chronoguard.c
+msgid "Add group"
+msgstr "新建组"
+
+#: panel-plugin/chronoguard.c
+msgid "Remove group"
+msgstr "删除组"
+
+#: panel-plugin/chronoguard.c
+msgid "Group name:"
+msgstr "组名："
+
+#: panel-plugin/chronoguard.c
+msgid "Use this group"
+msgstr "启用此组"
+
+#: panel-plugin/chronoguard.c
+msgid "Messages:"
+msgstr "提示内容："
+
+#: panel-plugin/chronoguard.c
+msgid "Text"
+msgstr "文本"
+
+#: panel-plugin/chronoguard.c
+msgid "Type a message and press Add"
+msgstr "输入一条提示，然后按「添加」"
+
+#: panel-plugin/chronoguard.c
+msgid "Import from file..."
+msgstr "从文件导入..."
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Append one message per line from a plain text file. Blank lines are skipped "
+"and each line is trimmed."
+msgstr ""
+"从纯文本文件追加，一行一条。空行会被跳过，每行首尾空白自动去除。"
+
+#: panel-plugin/chronoguard.c
+msgid "Import messages"
+msgstr "导入提示"
+
+#: panel-plugin/chronoguard.c
+msgid "Could not read the file: %s"
+msgstr "无法读取文件：%s"
+
+#: panel-plugin/chronoguard.c
+msgid "unknown error"
+msgstr "未知错误"
+
+#: panel-plugin/chronoguard.c
+msgid "New group"
+msgstr "新组"
+
+#: panel-plugin/chronoguard.c
+msgid " (off)"
+msgstr "（未启用）"
+
+#: panel-plugin/chronoguard.c
+msgid "Image file or folder:"
+msgstr "图片文件或文件夹："
+
+#: panel-plugin/chronoguard.c
+msgid "Image folder (all images in it are used):"
+msgstr "图片文件夹（其中所有图片都会被使用）："
+
+#: panel-plugin/chronoguard.c
+msgid "Select image folder"
+msgstr "选择图片文件夹"
+
+#: panel-plugin/chronoguard.c
+msgid "Extra image files:"
+msgstr "额外图片文件："
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"One image path per line. These are added to the folder above; duplicates are "
+"ignored. Use Add... to pick files instead of typing paths."
+msgstr ""
+"一行一个图片路径，会与上面的文件夹合并，重复的忽略。"
+
+#: panel-plugin/chronoguard.c
+msgid "Switch image every (seconds, 0 = never):"
+msgstr "图片切换间隔（秒，0 表示不切换）："
+
+#: panel-plugin/chronoguard.c
+msgid "_Open"
+msgstr "打开"

@@ -528,21 +528,35 @@ time_out_lock_screen_set_language (TimeOutLockScreen *lock_screen,
 
 
 
-/* Size the small window from its content: fixed width, natural height. The
- * height used to be hard-coded to 320px, which was more than the content
- * needed; the surplus went to the button row and turned a single button into
- * a tall blank panel. Called both before centering and again after the
- * message label is (re)applied on show, so late text is never clipped. */
+/* Size the small window from its content.
+ *
+ * Height is fully content-driven. Width starts at 360 and grows when the
+ * message needs it: a user-defined message can be a whole sentence, and
+ * wrapping it into a narrow column made the window tall and awkward. Width is
+ * capped so a very long paragraph still wraps instead of turning the window
+ * into a full-screen bar, and the cap also keeps the layout sane on a small
+ * monitor.
+ *
+ * Called both before centering and again after the message label is
+ * (re)applied on show, so late text is never clipped. */
 static void
 time_out_lock_screen_fit_height (TimeOutLockScreen *lock_screen)
 {
-  const gint    width = 360;
+  const gint    min_width = 360;
+  const gint    max_width = 720;
+  gint          width;
   gint          height;
   GtkRequisition minimum;
+  GtkRequisition natural;
 
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
 
-  gtk_widget_get_preferred_size (lock_screen->content_box, &minimum, NULL);
+  gtk_widget_get_preferred_size (lock_screen->content_box, &minimum, &natural);
+
+  /* Prefer the natural width so a long message shows on fewer lines, but do
+   * not go below the original size or above the cap. */
+  width = CLAMP (natural.width, min_width, max_width);
+
   /* gtk_window_resize() asserts on a non-positive height, so clamp. */
   height = MAX (minimum.height, 1);
 
@@ -934,6 +948,57 @@ time_out_lock_screen_set_message_index (TimeOutLockScreen *lock_screen,
 
   lock_screen->message_index = index;
   time_out_lock_screen_apply_message (lock_screen);
+}
+
+/* Show a caller-supplied text. A user-defined message is not translated and
+ * not looked up: it is exactly the string the user typed. */
+void
+time_out_lock_screen_set_message_text (TimeOutLockScreen *lock_screen,
+                                       const gchar       *text)
+{
+  g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  /* Drop any index-based message so a later re-apply does not bring the old
+   * one back. */
+  lock_screen->message_index = -1;
+
+  g_free (lock_screen->message_text);
+  lock_screen->message_text = (text != NULL && *text != '\0')
+                                ? g_strdup (text)
+                                : NULL;
+
+  if (lock_screen->message_text != NULL)
+    {
+      gtk_label_set_text (GTK_LABEL (lock_screen->message_label),
+                          lock_screen->message_text);
+      gtk_widget_show (lock_screen->message_label);
+    }
+  else
+    {
+      gtk_label_set_text (GTK_LABEL (lock_screen->message_label), "");
+      gtk_widget_hide (lock_screen->message_label);
+    }
+
+  /* The label may have grown or shrunk; let the window fit its content. */
+  if (gtk_widget_get_realized (lock_screen->window))
+    gtk_window_resize (GTK_WINDOW (lock_screen->window), 1, 1);
+}
+
+void
+time_out_lock_screen_set_countdown_visible (TimeOutLockScreen *lock_screen,
+                                            gboolean           visible)
+{
+  g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  if (lock_screen->time_label == NULL)
+    return;
+
+  gtk_widget_set_no_show_all (lock_screen->time_label, !visible);
+
+  if (visible)
+    gtk_widget_show (lock_screen->time_label);
+  else
+    gtk_widget_hide (lock_screen->time_label);
 }
 
 
