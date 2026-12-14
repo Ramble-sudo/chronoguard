@@ -1848,6 +1848,12 @@ time_out_configure (XfcePanelPlugin *plugin,
                                 time_out->focus_detect_apps);
   g_signal_connect (checkbutton, "toggled",
                     G_CALLBACK (time_out_focus_option_toggled), time_out);
+  gtk_widget_set_tooltip_text (checkbutton,
+      _("Pauses only while you are actually using one of the applications in "
+        "the list below. Having a meeting app open in the foreground, or "
+        "sitting in a lobby, does not count: the countdown keeps running "
+        "unless you have clicked or typed within the last minute. A live "
+        "meeting is usually caught by the fullscreen or audio checks anyway."));
   gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 2, 2, 1);
   gtk_widget_show (checkbutton);
 
@@ -2997,11 +3003,23 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->focus_detect_audio = focus_detect_audio;
   g_free (time_out->focus_app_list);
   /* Keep the editable list in sync with the built-in defaults: a new default
-   * app should take effect for existing users who never touched the list. */
+   * app should take effect for existing users who never touched the list.
+   *
+   * Browsers were dropped from the default because a browser window is far
+   * more often a document than an interruption. Saved configurations still
+   * carry the old list verbatim, so recognise exactly that and replace it.
+   * A list the user edited in any way is left alone. */
   if (focus_app_list != NULL && *focus_app_list == '\0')
     {
       g_free (focus_app_list);
       focus_app_list = g_strdup (chronoguard_focus_default_list ());
+    }
+  else if (g_strcmp0 (focus_app_list,
+                      chronoguard_focus_legacy_default_list ()) == 0)
+    {
+      g_free (focus_app_list);
+      focus_app_list = g_strdup (chronoguard_focus_default_list ());
+      CG_DEBUG ("replaced the pre-2.1.2 default app list (dropped browsers)");
     }
   time_out->focus_app_list = focus_app_list;
   time_out->strict_mode = strict_mode;

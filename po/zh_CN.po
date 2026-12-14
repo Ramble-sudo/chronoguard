@@ -619,6 +619,18 @@ msgid "Meeting / media applications"
 msgstr "会议 / 媒体应用"
 
 #: panel-plugin/chronoguard.c
+msgid ""
+"Pauses only while you are actually using one of the applications in the "
+"list below. Having a meeting app open in the foreground, or sitting in a "
+"lobby, does not count: the countdown keeps running unless you have clicked "
+"or typed within the last minute. A live meeting is usually caught by the "
+"fullscreen or audio checks anyway."
+msgstr ""
+"只有当您确实正在使用下方名单里的应用时才会暂停。仅仅把会议软件开在前台、"
+"或待在等候室里不算：除非您在一分钟内点过鼠标或敲过键盘，否则倒计时照常"
+"运行。真正的会议通常也会被「全屏」或「正在出声」这两项捕获。"
+
+#: panel-plugin/chronoguard.c
 msgid "Screen saver / lock screen"
 msgstr "屏保 / 锁屏"
 

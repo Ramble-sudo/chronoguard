@@ -38,21 +38,35 @@ gboolean chronoguard_focus_is_screen_locked  (void);
 gboolean chronoguard_focus_class_matches     (const gchar *class_name,
                                               const gchar *list);
 
-/* TRUE when class_name looks like a web browser. Browsers are only treated
- * as busy while a fullscreen window is showing, because an ordinary browser
- * window may just as well be a documentation page or a ticket. */
+/* TRUE when class_name looks like a web browser.
+ *
+ * No longer used to decide busyness: a browser is treated like any other
+ * application, so it counts while fullscreen or while audio is playing and
+ * not merely because it is in front. Kept as a public helper because the
+ * distinction is still useful and callers outside this file may want it. */
 gboolean chronoguard_focus_class_is_browser  (const gchar *class_name);
 
 /* The built-in default application list. Caller must not free it. */
 const gchar *chronoguard_focus_default_list  (void);
 
+/* The list shipped before browsers were dropped from the default. Only for
+ * recognising an unedited saved list during migration; never write it back. */
+const gchar *chronoguard_focus_legacy_default_list (void);
+
+/* TRUE when the user has typed or clicked recently (within
+ * CHRONOGUARD_ACTIVE_WINDOW_SECONDS). Used to keep a listed application from
+ * holding the countdown merely because it is the foreground window: a Zoom
+ * window left open while the user reads a book is not an interruption. */
+gboolean chronoguard_focus_user_is_active    (void);
+
 /* Combined check used by the plugin's one-second tick. Each flag can be
  * switched off independently from the settings dialog.
  *
- * detect_apps additionally requires the window to be fullscreen when the
- * matching class belongs to a browser. detect_audio reports busy while any
- * playback stream is running, which is what actually distinguishes a video
- * or an online meeting from a static page. */
+ * detect_fullscreen reports busy for any fullscreen foreground window.
+ * detect_audio reports busy while any playback stream is running, which is
+ * what actually distinguishes a live meeting or video from a static page.
+ * detect_apps reports busy for a listed application only while the user is
+ * interacting with it - being open is not being busy. */
 gboolean chronoguard_focus_is_busy           (const gchar *app_list,
                                                gboolean     detect_fullscreen,
                                                gboolean     detect_apps,

@@ -12,6 +12,7 @@
 
 #include "chronoguard-focus.h"
 #include "chronoguard-audio.h"
+#include "chronoguard-idle.h"
 
 #include <gio/gio.h>
 
@@ -36,11 +37,19 @@ focus_get_display (void)
   return focus_display;
 }
 
-/* Read a window property as a 32-bit integer array. Caller frees with XFree. */
+/* Read a 32-bit property into a newly allocated array.
+ *
+ * expected_type must be the type the property is actually stored as:
+ * _NET_ACTIVE_WINDOW is XA_WINDOW and _NET_WM_STATE is XA_ATOM. Asking for
+ * the wrong one makes XGetWindowProperty return Success with a different
+ * actual_type, and the old code silently discarded that - which is why the
+ * active window always read back as "none" and the application list never
+ * matched anything. */
 static gboolean
 get_cardinal_array (Display   *display,
                     Window     window,
                     Atom       property,
+                    Atom       expected_type,
                     gulong   **out,
                     gint      *count)
 {
@@ -54,11 +63,11 @@ get_cardinal_array (Display   *display,
   *count = 0;
 
   if (XGetWindowProperty (display, window, property, 0, G_MAXLONG, False,
-                          XA_CARDINAL, &actual_type, &actual_format,
+                          expected_type, &actual_type, &actual_format,
                           &nitems, &bytes_after, &data) != Success)
     return FALSE;
 
-  if (actual_type != XA_CARDINAL || actual_format != 32 || nitems == 0)
+  if (actual_type != expected_type || actual_format != 32 || nitems == 0)
     {
       if (data != NULL)
         XFree (data);
@@ -83,7 +92,7 @@ get_active_window (Display *display)
     return None;
 
   if (get_cardinal_array (display, DefaultRootWindow (display),
-                          property, &data, &count))
+                          property, XA_WINDOW, &data, &count))
     {
       window = (Window) data[0];
       XFree (data);
@@ -151,7 +160,7 @@ chronoguard_focus_is_fullscreen (void)
   if (state_atom == None || fullscreen_atom == None)
     return FALSE;
 
-  if (get_cardinal_array (display, window, state_atom, &data, &count))
+  if (get_cardinal_array (display, window, state_atom, XA_ATOM, &data, &count))
     {
       for (i = 0; i < count; i++)
         {
@@ -306,7 +315,30 @@ chronoguard_focus_shutdown (void)
 const gchar *
 chronoguard_focus_default_list (void)
 {
+  /* Meeting and media applications, plus the presentation and document
+   * viewers that go fullscreen in a class of their own.
+   *
+   * Browsers are deliberately absent. A browser window is far more often a
+   * document, a ticket or documentation than an interruption, and it is the
+   * one class where "it is in front and I clicked recently" says nothing
+   * about whether the work can be broken - a full-page reader is exactly
+   * that. The cases where a browser really must not be interrupted are an
+   * online meeting or a lecture, and those are caught by the fullscreen and
+   * audio checks, which apply to every application regardless of this list.
+   * Anyone who wants a specific browser to count can add it here. */
   return "zoom,teams,ms-teams,skype,meet,jitsi,obs-studio,vlc,mpv,totem,"
+         "celluloid,ffplay,impress,libreoffice,wps,et,kingsoft,"
+         "xpdf,evince,okular";
+}
+
+/* The list that shipped up to 2.1.1. Saved configurations carry it verbatim,
+ * so dropping browsers from default_list() alone would not reach anyone who
+ * ever opened the settings dialog. Used only to recognise "the user never
+ * edited this", never to overwrite an edited list. */
+const gchar *
+chronoguard_focus_legacy_default_list (void)
+{
+  return "zoom,teams,ms-teams,skype,meet,jitsi,obs,vlc,mpv,totem,"
          "celluloid,ffplay,impress,libreoffice,wps,et,kingsoft,"
          "xpdf,evince,okular,firefox,chrome,chromium";
 }
@@ -408,6 +440,19 @@ chronoguard_focus_class_matches (const gchar *class_name,
   return matched;
 }
 
+/* How recently the user must have typed or clicked for a listed application
+ * to count as "being worked in" rather than merely "left open". One minute is
+ * long enough to cover reading a paragraph or watching a slide without
+ * touching anything, short enough that walking away from a Zoom window within
+ * the same minute the countdown would have paused does not hold the clock. */
+#define CHRONOGUARD_ACTIVE_WINDOW_SECONDS 60
+
+gboolean
+chronoguard_focus_user_is_active (void)
+{
+  return time_out_idle_get_seconds () < CHRONOGUARD_ACTIVE_WINDOW_SECONDS;
+}
+
 gboolean
 chronoguard_focus_is_busy (const gchar *app_list,
                            gboolean     detect_fullscreen,
@@ -415,39 +460,60 @@ chronoguard_focus_is_busy (const gchar *app_list,
                            gboolean     detect_screen_lock,
                            gboolean     detect_audio)
 {
+  gchar   *active_class;
   gboolean fullscreen = FALSE;
 
   if (detect_screen_lock && chronoguard_focus_is_screen_locked ())
     return TRUE;
 
-  if (detect_audio && chronoguard_audio_is_playing ())
-    return TRUE;
+  /* Everything below needs the foreground window, so read it once. */
+  active_class = chronoguard_focus_get_active_class ();
 
   if (detect_fullscreen || detect_apps)
     fullscreen = chronoguard_focus_is_fullscreen ();
 
+  /* 1. A fullscreen foreground window: a slide show, a course video, a
+   *    screen share, a presentation being given. Nothing can be interrupted
+   *    less than something that owns the whole screen. */
   if (detect_fullscreen && fullscreen)
-    return TRUE;
-
-  if (detect_apps)
     {
-      gchar   *active_class = chronoguard_focus_get_active_class ();
-      gboolean busy = FALSE;
-
-      if (active_class != NULL)
-        {
-          /* A browser is only busy in fullscreen; the audio check above
-           * already covers background playback in a normal window. */
-          if (chronoguard_focus_class_is_browser (active_class))
-            busy = fullscreen;
-          else
-            busy = chronoguard_focus_class_matches (active_class, app_list);
-        }
-
       g_free (active_class);
-      if (busy)
-        return TRUE;
+      return TRUE;
     }
 
+  /* 2. Audio is actually playing: a meeting, a lecture, a video, a call.
+   *    An idle player or a paused tab holds no uncorked stream, so "the
+   *    player is open" does not qualify - only "sound is coming out". */
+  if (detect_audio && chronoguard_audio_is_playing ())
+    {
+      g_free (active_class);
+      return TRUE;
+    }
+
+  /* 3. A listed application in the foreground while the user is interacting
+   *    with it.
+   *
+   *    This is the part that used to overreach: any listed class that was the
+   *    active window counted as busy, so having Zoom open - in a lobby,
+   *    reading chat, writing notes about a meeting - paused the countdown
+   *    even though nothing was interrupting. "It is running" is not "it is
+   *    being worked in".
+   *
+   *    Listed apps are now gated on the idle timer instead: they count only
+   *    while the user has been actively typing or clicking recently, using
+   *    the same idle value the countdown already reads. An app left in the
+   *    foreground while the user is elsewhere no longer holds the clock, and
+   *    case 2 still covers a muted meeting because the meeting keeps the
+   *    user's hand on the mouse. */
+  if (detect_apps && active_class != NULL &&
+      chronoguard_focus_class_matches (active_class, app_list))
+    {
+      gboolean interacting = chronoguard_focus_user_is_active ();
+
+      g_free (active_class);
+      return interacting;
+    }
+
+  g_free (active_class);
   return FALSE;
 }

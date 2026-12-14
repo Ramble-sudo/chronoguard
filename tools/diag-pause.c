@@ -106,6 +106,7 @@ main (void)
     {
       gint     idle = time_out_idle_get_seconds ();
       gboolean full = FALSE, apps = FALSE, lock = FALSE, audio = FALSE;
+      gboolean interacting;
       gboolean busy;
       guint    verdict;
       gchar   *class_name;
@@ -117,12 +118,13 @@ main (void)
              chronoguard_focus_class_matches (class_name, app_list);
       lock = chronoguard_focus_is_screen_locked ();
       audio = d_audio && chronoguard_audio_is_playing ();
-      g_free (class_name);
+      interacting = chronoguard_focus_user_is_active ();
 
-      /* Mirrors time_out_check_idle(): a covered screen is reported for
-       * information only. It is a consequence of being idle, so the idle
-       * threshold decides, not the lock itself. */
-      busy = focus_detection && (full || apps || audio);
+      /* Mirrors chronoguard_focus_is_busy(): fullscreen or audio decide on
+       * their own; a listed application counts only while the user is
+       * actually interacting with it. A covered screen is reported for
+       * information only - it is a consequence of being idle. */
+      busy = focus_detection && (full || audio || (apps && interacting));
 
       verdict = 0;
       if (idle_detection && idle >= idle_threshold)
@@ -130,13 +132,23 @@ main (void)
       if (busy)
         verdict |= 2;   /* PAUSE_REASON_FOCUS */
 
-      printf ("t=%3ds idle=%4d/%4d fullscreen=%d apps=%d covered=%d audio=%d"
-              "  ->  %s%s%s\n",
-              t, idle, idle_threshold, full, apps, lock, audio,
+      printf ("t=%3ds idle=%4d/%4d full=%d audio=%d listed=%d inuse=%d"
+              " covered=%d  ->  %s%s%s%s\n",
+              t, idle, idle_threshold, full, audio, apps, interacting, lock,
               verdict == 0 ? "(running)" : "PAUSE",
               (verdict & 1) ? "(idle)" : "",
-              (verdict & 2) ? "(busy-screen)" : "");
+              (verdict & 2) && full ? "(fullscreen)" : "",
+              (verdict & 2) && audio ? "(audio)" : "",
+              (verdict & 2) && !full && !audio ? "(app-in-use)" : "");
       fflush (stdout);
+
+      if (class_name != NULL && (full || apps || audio))
+        {
+          printf ("        active window: %s\n", class_name);
+          fflush (stdout);
+        }
+
+      g_free (class_name);
 
       if (verdict != last_verdict)
         last_verdict = verdict;
