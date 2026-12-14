@@ -53,6 +53,11 @@ const gchar *chronoguard_focus_default_list  (void);
  * recognising an unedited saved list during migration; never write it back. */
 const gchar *chronoguard_focus_legacy_default_list (void);
 
+/* TRUE when class_name belongs to a document viewer (evince, okular, ...).
+ * Such a window going fullscreen is reading, not a presentation, so it does
+ * not hold the countdown. */
+gboolean chronoguard_focus_class_is_document_viewer (const gchar *class_name);
+
 /* TRUE when the user has typed or clicked recently (within
  * CHRONOGUARD_ACTIVE_WINDOW_SECONDS). Used to keep a listed application from
  * holding the countdown merely because it is the foreground window: a Zoom

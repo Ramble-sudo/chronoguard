@@ -615,6 +615,17 @@ msgid "Fullscreen windows"
 msgstr "全屏窗口"
 
 #: panel-plugin/chronoguard.c
+msgid ""
+"A slide show, a lecture video or a screen share that owns the whole screen "
+"stops the countdown. Fullscreen document viewers (Evince, Okular, Xpdf and "
+"the like) are exempt: reading a PDF fullscreen is still reading, and "
+"interrupting it is worse than a late break."
+msgstr ""
+"放映幻灯片、上网课、看视频或共享屏幕占满整个屏幕时，停止倒计时。全屏的文档"
+"阅读器（Evince、Okular、Xpdf 等）不受影响：全屏看 PDF 仍然是在阅读，中途"
+"打断比休息晚一点更糟。"
+
+#: panel-plugin/chronoguard.c
 msgid "Meeting / media applications"
 msgstr "会议 / 媒体应用"
 

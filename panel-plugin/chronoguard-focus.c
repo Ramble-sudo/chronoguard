@@ -453,6 +453,41 @@ chronoguard_focus_user_is_active (void)
   return time_out_idle_get_seconds () < CHRONOGUARD_ACTIVE_WINDOW_SECONDS;
 }
 
+/* Document viewers, matched against WM_CLASS like the application list.
+ *
+ * A document viewer going fullscreen is not a reason to hold the countdown:
+ * reading a PDF fullscreen is still reading, and the whole point of the
+ * feature is work that cannot be interrupted, not "the window grew". A slide
+ * show, a lecture video or a screen share all go fullscreen too, and those
+ * definitely do count - so the class decides, not the size alone.
+ *
+ * Kept as a built-in list rather than another text box: the distinction is
+ * about what a program is, not about a preference, and asking the user to
+ * maintain two overlapping lists invites them to contradict each other. */
+static const gchar * const document_viewer_classes[] = {
+  "evince", "atril", "okular", "xpdf", "zathura", "mupdf", "qpdfview",
+  "epdfview", "foliate", "calibre", "ebook-viewer", "mcomix",
+  "org.gnome.evince", "org.gnome.documentviewer", NULL
+};
+
+gboolean
+chronoguard_focus_class_is_document_viewer (const gchar *class_name)
+{
+  gint i;
+
+  if (class_name == NULL || *class_name == '\0')
+    return FALSE;
+
+  for (i = 0; document_viewer_classes[i] != NULL; i++)
+    {
+      if (chronoguard_focus_class_matches (class_name,
+                                           document_viewer_classes[i]))
+        return TRUE;
+    }
+
+  return FALSE;
+}
+
 gboolean
 chronoguard_focus_is_busy (const gchar *app_list,
                            gboolean     detect_fullscreen,
@@ -474,11 +509,19 @@ chronoguard_focus_is_busy (const gchar *app_list,
 
   /* 1. A fullscreen foreground window: a slide show, a course video, a
    *    screen share, a presentation being given. Nothing can be interrupted
-   *    less than something that owns the whole screen. */
+   *    less than something that owns the whole screen.
+   *
+   *    Exception: a document viewer in fullscreen. Reading a PDF fullscreen
+   *    is still reading, and being interrupted to be told to take a break
+   *    mid-sentence is worse than the break being late. Viewers are matched
+   *    by class so a slide show or a video from the same class still counts
+   *    less than the class does - see the note on the list above. */
   if (detect_fullscreen && fullscreen)
     {
+      gboolean reading = chronoguard_focus_class_is_document_viewer (active_class);
+
       g_free (active_class);
-      return TRUE;
+      return !reading;
     }
 
   /* 2. Audio is actually playing: a meeting, a lecture, a video, a call.

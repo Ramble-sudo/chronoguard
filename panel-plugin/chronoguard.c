@@ -1838,6 +1838,11 @@ time_out_configure (XfcePanelPlugin *plugin,
                                 time_out->focus_detect_fullscreen);
   g_signal_connect (checkbutton, "toggled",
                     G_CALLBACK (time_out_focus_option_toggled), time_out);
+  gtk_widget_set_tooltip_text (checkbutton,
+      _("A slide show, a lecture video or a screen share that owns the whole "
+        "screen stops the countdown. Fullscreen document viewers (Evince, "
+        "Okular, Xpdf and the like) are exempt: reading a PDF fullscreen is "
+        "still reading, and interrupting it is worse than a late break."));
   gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 1, 2, 1);
   gtk_widget_show (checkbutton);
 
