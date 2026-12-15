@@ -251,18 +251,81 @@ chronoguard_messages_save (const gchar *rc_path,
   xfce_rc_close (rc);
 }
 
-/* Append the non-empty lines of a UTF-8 file. Reading the file as a whole and
- * splitting on newlines keeps \r\n, \n and a missing final newline all
- * working without a per-byte state machine. */
+/* True for a line that is nothing but a separator marker. Both markers are
+ * accepted because people reach for either one; "---" is the one shown in the
+ * UI hint. */
+static gboolean
+is_message_separator (const gchar *line)
+{
+  gchar    *trimmed;
+  gboolean  result;
+
+  if (line == NULL)
+    return FALSE;
+
+  trimmed = g_strstrip (g_strdup (line));
+  result = (g_strcmp0 (trimmed, "---") == 0 ||
+            g_strcmp0 (trimmed, "===") == 0);
+  g_free (trimmed);
+  return result;
+}
+
+/* Turn the accumulated block of trimmed lines into one message. Blank lines
+ * at the edges are dropped; blank lines inside the block (between stanzas of
+ * a poem, say) are kept. The block is emptied so it can be reused. */
+static void
+append_message_block (ChronoGuardMessageGroup *group,
+                      GPtrArray               *block,
+                      gint                    *added)
+{
+  guint     start = 0;
+  guint     end = block->len;
+  guint     i;
+  GString  *joined;
+
+  while (start < end &&
+         ((const gchar *) g_ptr_array_index (block, start))[0] == '\0')
+    start++;
+  while (end > start &&
+         ((const gchar *) g_ptr_array_index (block, end - 1))[0] == '\0')
+    end--;
+
+  if (start == end)
+    {
+      g_ptr_array_set_size (block, 0);
+      return;
+    }
+
+  joined = g_string_new (NULL);
+  for (i = start; i < end; i++)
+    {
+      if (i > start)
+        g_string_append_c (joined, '\n');
+      g_string_append (joined,
+                       (const gchar *) g_ptr_array_index (block, i));
+    }
+
+  g_ptr_array_add (group->texts, g_string_free (joined, FALSE));
+  (*added)++;
+  g_ptr_array_set_size (block, 0);
+}
+
+/* Append messages from a UTF-8 file. Reading the whole file and splitting on
+ * newlines keeps \r\n, \n and a missing final newline all working without a
+ * per-byte state machine.
+ *
+ * Files with an explicit "---" separator are grouped into multi-line
+ * messages; files without one keep the old one-line-per-message behaviour. */
 gint
 chronoguard_messages_import_file (ChronoGuardMessageGroup *group,
                                   const gchar             *path,
                                   GError                 **error)
 {
-  gchar  *contents = NULL;
-  gchar **lines;
-  gint    added = 0;
-  gint    i;
+  gchar   *contents = NULL;
+  gchar  **lines;
+  gboolean delimited = FALSE;
+  gint     added = 0;
+  gint     i;
 
   g_return_val_if_fail (group != NULL, -1);
   g_return_val_if_fail (path != NULL, -1);
@@ -294,15 +357,50 @@ chronoguard_messages_import_file (ChronoGuardMessageGroup *group,
     memmove (contents, contents + 3, strlen (contents + 3) + 1);
 
   lines = g_strsplit (contents, "\n", -1);
+
   for (i = 0; lines[i] != NULL; i++)
     {
-      gchar *line = g_strstrip (lines[i]);
+      if (is_message_separator (lines[i]))
+        {
+          delimited = TRUE;
+          break;
+        }
+    }
 
-      if (*line == '\0')
-        continue;
+  if (delimited)
+    {
+      GPtrArray *block = g_ptr_array_new_with_free_func (g_free);
 
-      g_ptr_array_add (group->texts, g_strdup (line));
-      added++;
+      for (i = 0; ; i++)
+        {
+          gchar *line;
+
+          if (lines[i] == NULL || is_message_separator (lines[i]))
+            {
+              append_message_block (group, block, &added);
+              if (lines[i] == NULL)
+                break;
+              continue;
+            }
+
+          line = g_strstrip (g_strdup (lines[i]));
+          g_ptr_array_add (block, line);
+        }
+
+      g_ptr_array_unref (block);
+    }
+  else
+    {
+      for (i = 0; lines[i] != NULL; i++)
+        {
+          gchar *line = g_strstrip (lines[i]);
+
+          if (*line == '\0')
+            continue;
+
+          g_ptr_array_add (group->texts, g_strdup (line));
+          added++;
+        }
     }
 
   g_strfreev (lines);
@@ -324,6 +422,23 @@ chronoguard_messages_any_enabled (GArray *groups)
     }
 
   return FALSE;
+}
+
+guint
+chronoguard_messages_enabled_count (GArray *groups)
+{
+  guint total = 0;
+  guint g;
+
+  for (g = 0; groups != NULL && g < groups->len; g++)
+    {
+      ChronoGuardMessageGroup *group = &g_array_index (groups,
+                                                       ChronoGuardMessageGroup, g);
+      if (group->enabled)
+        total += group->texts->len;
+    }
+
+  return total;
 }
 
 gchar *

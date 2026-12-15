@@ -4,10 +4,10 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: chronoguard 2.0.1\n"
+"Project-Id-Version: chronoguard 2.2.0\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-11 17:21+0800\n"
-"PO-Revision-Date: 2026-12-11 13:20+0800\n"
+"PO-Revision-Date: 2026-12-15 12:50+0800\n"
 "Last-Translator: Ramble-sudo\n"
 "Language-Team: Chinese (China)\n"
 "Language: zh_CN\n"
@@ -646,6 +646,17 @@ msgid "Screen saver / lock screen"
 msgstr "屏保 / 锁屏"
 
 #: panel-plugin/chronoguard.c
+msgid ""
+"Handled by the idle threshold above: a screen saver or lock screen only ever "
+"appears after you stop using the computer, so the countdown pauses when your "
+"idle threshold is reached, not when the screen is covered. This switch is "
+"kept for compatibility and no longer adds a separate pause reason."
+msgstr ""
+"由上面的空闲阈值处理：屏保或锁屏只会在您停止使用电脑之后出现，因此倒计时是在"
+"达到您设定的空闲阈值时暂停，而不是在屏幕被覆盖时暂停。这个开关仅为兼容旧配置"
+"而保留，不再单独构成暂停理由。"
+
+#: panel-plugin/chronoguard.c
 msgid "Audio or video is playing"
 msgstr "正在播放音频或视频"
 
@@ -737,6 +748,26 @@ msgstr "休息动作"
 #: panel-plugin/chronoguard.c:1467
 msgid "During break:"
 msgstr "休息期间："
+
+#: panel-plugin/chronoguard.c
+msgid "Preview"
+msgstr "预览"
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Show the break window with the current position, size, font and message. It "
+"closes itself after a few seconds, or on the next click."
+msgstr ""
+"按当前的位置、大小、字体和提示语预览休息窗口。窗口会在几秒后自动关闭，"
+"点击也会立即关闭。"
+
+#: panel-plugin/chronoguard.c
+msgid "This break action shows nothing on screen."
+msgstr "这个休息动作在屏幕上不显示任何内容。"
+
+#: panel-plugin/chronoguard.c
+msgid "Pick another action to preview the break window."
+msgstr "请换一个动作再预览休息窗口。"
 
 #: panel-plugin/chronoguard.c:1472
 msgid "Lock screen window"
@@ -967,12 +998,22 @@ msgstr "休息提示"
 
 #: panel-plugin/chronoguard.c
 msgid ""
-"Show a message on the break window. Your own message groups are used when "
-"at least one of them is enabled and non-empty; otherwise the built-in "
-"messages are shown."
+"Show a message on the break window. Which messages appear is decided by the "
+"source switches below and the ticked groups."
 msgstr ""
-"在休息窗口显示一条提示。只要已启用的自定义组里还有内容，就优先显示您自己写的；"
-"否则显示内置提示。"
+"在休息窗口显示一条提示。显示哪些提示由下方的来源开关和勾选的提示语组决定。"
+
+#: panel-plugin/chronoguard.c
+msgid "Use the built-in default messages"
+msgstr "使用内置默认提示语"
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Include the 6 built-in messages in the random draw. Untick to use only your "
+"own groups; keep only this ticked to use only the defaults."
+msgstr ""
+"把 6 条内置提示语纳入随机抽取。取消勾选则只用您自己的提示语组；"
+"只保留这一项勾选则只用内置默认提示语。"
 
 #: panel-plugin/chronoguard.c
 msgid "Hide the countdown on the break window"
@@ -987,7 +1028,59 @@ msgstr ""
 
 #: panel-plugin/chronoguard.c
 msgid "Message group:"
-msgstr "提示组："
+msgstr "提示语组："
+
+#: panel-plugin/chronoguard.c
+msgid "Message quote groups"
+msgstr "提示语组"
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Tick the groups to use. Messages from all ticked groups are mixed with the "
+"built-in defaults (if enabled above) into the random draw."
+msgstr "勾选要使用的组。所有勾选组中的提示语会与内置默认提示语（若上方已启用）一起随机显示。"
+
+#: panel-plugin/chronoguard.c
+msgid "Message font:"
+msgstr "提示语字体："
+
+#: panel-plugin/chronoguard.c
+msgid "Choose message font"
+msgstr "选择提示语字体"
+
+#: panel-plugin/chronoguard.c
+msgid "Break window position:"
+msgstr "休息窗口位置："
+
+#: panel-plugin/chronoguard.c
+msgid "Left:"
+msgstr "左："
+
+#: panel-plugin/chronoguard.c
+msgid "Top:"
+msgstr "上："
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"Pixels from the screen origin. -1 centers the window on the active monitor."
+msgstr "相对屏幕原点的像素坐标。设为 -1 表示在活动显示器上居中。"
+
+#: panel-plugin/chronoguard.c
+msgid "Edit group"
+msgstr "编辑组"
+
+#: panel-plugin/chronoguard.c
+msgid "Edit message group"
+msgstr "编辑提示语组"
+
+#: panel-plugin/chronoguard.c
+msgid ""
+"One entry is one message and may span several lines. When importing a file, "
+"put a line containing --- between messages to keep multi-line ones together; "
+"without it each line is a separate message."
+msgstr ""
+"一条输入就是一条提示，可以是多行。从文件导入时，用只含 --- 的一行分隔各条提示，"
+"以保留多行提示；没有分隔符时每行算一条。"
 
 #: panel-plugin/chronoguard.c
 msgid "Add group"
@@ -1067,9 +1160,29 @@ msgstr "额外图片文件："
 #: panel-plugin/chronoguard.c
 msgid ""
 "One image path per line. These are added to the folder above; duplicates are "
-"ignored. Use Add... to pick files instead of typing paths."
+"ignored."
 msgstr ""
 "一行一个图片路径，会与上面的文件夹合并，重复的忽略。"
+
+#: panel-plugin/chronoguard.c
+msgid "One image path per line, or use Add..."
+msgstr "一行一个图片路径，或点右侧的“添加”"
+
+#: panel-plugin/chronoguard.c
+msgid "Add..."
+msgstr "添加…"
+
+#: panel-plugin/chronoguard.c
+msgid "Pick image files and append their paths to the list on the left."
+msgstr "选择一个或多个图片文件，把路径追加到左侧的列表中。"
+
+#: panel-plugin/chronoguard.c
+msgid "Add image files"
+msgstr "添加图片文件"
+
+#: panel-plugin/chronoguard.c
+msgid "Image files"
+msgstr "图片文件"
 
 #: panel-plugin/chronoguard.c
 msgid "Switch image every (seconds, 0 = never):"

@@ -57,9 +57,16 @@ void    chronoguard_messages_group_free  (ChronoGuardMessageGroup *group);
  * GArray clear func). Leaves the struct zeroed so a second call is harmless. */
 void    chronoguard_messages_group_clear (ChronoGuardMessageGroup *group);
 
-/* Append every non-empty line of a UTF-8 text file to the group. Returns the
- * number of lines added, or -1 when the file could not be read. Blank lines
- * and lines that are only whitespace are skipped, and each line is trimmed. */
+/* Append messages from a UTF-8 text file to the group. Returns the number of
+ * messages added, or -1 when the file could not be read.
+ *
+ * A line containing only "---" (or "===") is an explicit separator: the text
+ * between two separators becomes ONE message, newlines included, so a poem or
+ * a multi-line paragraph stays together. Leading and trailing blank lines of
+ * each block are dropped, internal ones are kept.
+ *
+ * When the file has NO separator line, the historical behaviour applies:
+ * every non-empty line is one message. That keeps old quote files working. */
 gint    chronoguard_messages_import_file (ChronoGuardMessageGroup *group,
                                           const gchar             *path,
                                           GError                 **error);
@@ -70,6 +77,10 @@ gchar * chronoguard_messages_pick_random  (GArray         *groups);
 
 /* TRUE when at least one enabled group has at least one text. */
 gboolean chronoguard_messages_any_enabled (GArray         *groups);
+
+/* Total number of texts across all enabled groups. Used to weight the draw
+ * between the built-in messages and the user's own groups. */
+guint    chronoguard_messages_enabled_count (GArray       *groups);
 
 G_END_DECLS
 

@@ -65,7 +65,12 @@
 #define DEFAULT_FADE_IN                    TRUE  /* fade the break window in */
 #define DEFAULT_FADE_IN_DURATION_MS        1500  /* fade-in duration in milliseconds */
 #define DEFAULT_RANDOM_MESSAGES            TRUE  /* show a random break message */
+#define DEFAULT_USE_DEFAULT_MESSAGES       TRUE  /* built-in messages take part in the random draw */
 #define DEFAULT_HIDE_BREAK_COUNTDOWN       FALSE /* hide the countdown text in the break window */
+/* NULL keeps the built-in bold 12pt message style; -1/-1 centers the break window. */
+#define DEFAULT_MESSAGE_FONT               NULL
+#define DEFAULT_BREAK_WINDOW_X             -1
+#define DEFAULT_BREAK_WINDOW_Y             -1
 #define DEFAULT_IMAGE_ROTATE_SECONDS       5     /* seconds between image switches, 0 = off */
 #define DEFAULT_PERSIST_STATE              FALSE /* persist countdown state across restarts */
 #define DEFAULT_ALLOW_CANCEL               TRUE  /* allow cancelling the current break */
@@ -194,7 +199,11 @@ struct _TimeOutPlugin
   guint              fade_in : 1;             /* fade the break window in */
   gint               fade_in_duration_ms;     /* fade-in duration in milliseconds */
   guint              random_messages : 1;     /* show a random message during breaks */
+  guint              use_default_messages : 1; /* built-in messages take part in the draw */
   GArray            *message_groups;           /* ChronoGuardMessageGroup, user-defined */
+  gchar             *message_font;             /* Pango font description for break messages */
+  gint               break_window_x;           /* absolute break-window position, <0 = center */
+  gint               break_window_y;
   guint              hide_break_countdown : 1; /* hide the countdown text in the break window */
   guint              persist_state : 1;       /* persist countdown state across restarts */
   guint              allow_cancel : 1;        /* allow cancelling the current break */
@@ -275,22 +284,34 @@ static void           time_out_build_message_frame                (GtkWidget    
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_hide_break_countdown_toggled        (GtkToggleButton   *toggle_button,
                                                                    TimeOutPlugin     *time_out);
-static void           time_out_message_group_changed              (GtkComboBox       *combo,
+static void           time_out_message_group_changed              (GtkTreeSelection  *selection,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_message_sync_group_widgets         (TimeOutPlugin     *time_out);
 static void           time_out_message_add_group                  (GtkButton         *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_message_edit_group                 (GtkButton         *widget,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_message_remove_group               (GtkButton         *button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_message_group_renamed              (GtkEntry          *entry,
                                                                    TimeOutPlugin     *time_out);
-static void           time_out_message_group_toggled              (GtkToggleButton   *button,
+static void           time_out_message_group_toggled              (GtkCellRendererToggle *renderer,
+                                                                   gchar             *path,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_message_editor_response            (GtkDialog         *dialog,
+                                                                   gint               response_id,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_message_editor_destroy             (GtkWidget         *widget,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_message_add_text                   (GtkButton         *button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_message_remove_text                (GtkButton         *button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_message_import                     (GtkButton         *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_message_font_set                   (GtkFontButton     *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_window_position_changed            (GtkSpinButton     *spin_button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_end_configure                      (GtkDialog         *dialog,
                                                                    gint               response_id,
@@ -334,6 +355,11 @@ static void           time_out_image_dir_set                     (GtkFileChooser
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_image_list_changed                 (GtkTextBuffer     *buffer,
                                                                    TimeOutPlugin     *time_out);
+static void           time_out_image_list_add_files               (GtkButton         *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_preview_break                      (GtkButton         *button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_refresh_preview                    (TimeOutPlugin     *time_out);
 static void           time_out_image_rotate_changed               (GtkSpinButton     *spin,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_skip_disable_changed               (GtkSpinButton     *spin_button,
@@ -349,6 +375,8 @@ static void           time_out_run_break_command                  (TimeOutPlugin
 static void           time_out_fade_duration_changed              (GtkSpinButton     *spin_button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_random_messages_toggled            (GtkToggleButton   *toggle_button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_use_default_messages_toggled        (GtkToggleButton   *toggle_button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_persist_state_toggled              (GtkToggleButton   *toggle_button,
                                                                    TimeOutPlugin     *time_out);
@@ -742,6 +770,9 @@ time_out_new (XfcePanelPlugin *plugin)
   time_out->image_rotation = NULL;
   time_out->image_rotation_index = 0;
   time_out->message_groups = NULL;
+  time_out->message_font = NULL;
+  time_out->break_window_x = DEFAULT_BREAK_WINDOW_X;
+  time_out->break_window_y = DEFAULT_BREAK_WINDOW_Y;
   time_out->break_video_path = NULL;
   time_out->video_player_pid = 0;
   time_out->break_command_enabled = DEFAULT_BREAK_COMMAND_ENABLED;
@@ -750,6 +781,7 @@ time_out_new (XfcePanelPlugin *plugin)
   time_out->fade_in = DEFAULT_FADE_IN;
   time_out->fade_in_duration_ms = DEFAULT_FADE_IN_DURATION_MS;
   time_out->random_messages = DEFAULT_RANDOM_MESSAGES;
+  time_out->use_default_messages = DEFAULT_USE_DEFAULT_MESSAGES;
   time_out->persist_state = DEFAULT_PERSIST_STATE;
   time_out->allow_cancel = DEFAULT_ALLOW_CANCEL;
   time_out->cancel_window_seconds = DEFAULT_CANCEL_WINDOW_SECONDS;
@@ -902,6 +934,7 @@ time_out_free (XfcePanelPlugin *plugin,
   g_free (time_out->break_video_path);
   g_free (time_out->break_command);
   g_free (time_out->focus_app_list);
+  g_free (time_out->message_font);
 
   /* Stop any rotation still running and release its file list. */
   time_out_stop_image_rotation (time_out);
@@ -1091,6 +1124,8 @@ time_out_construct (XfcePanelPlugin *plugin)
 
   /* Display the about menu item */
   xfce_panel_plugin_menu_show_about (plugin);
+
+
 
   /* Start break countdown if the plugin is active. If state persistence is
    * enabled and a saved running countdown exists, restore its position. */
@@ -1357,49 +1392,63 @@ time_out_message_group_list_refresh (TimeOutPlugin *time_out)
   gtk_tree_selection_unselect_all (sel);
 }
 
-/* Refresh the group combo from time_out->message_groups and keep the current
- * selection when it still exists. */
+/* Refresh the multi-select group list. The first column is the "use this
+ * group" checkbox: several groups can be ticked at once and each ticked group
+ * takes part in the random draw. The second column is the editable name. */
 static void
 time_out_message_groups_refresh (TimeOutPlugin *time_out)
 {
-  GtkWidget    *combo;
-  gint          active;
-  guint         i;
+  GtkWidget        *view;
+  GtkTreeSelection *sel;
+  GtkListStore     *store;
+  GtkTreeIter       iter;
+  GtkTreePath      *path;
+  gint              active;
+  guint             i;
 
-  combo = g_object_get_data (G_OBJECT (time_out->plugin), "message-group-combo");
-  if (combo == NULL)
+  view = g_object_get_data (G_OBJECT (time_out->plugin), "message-group-view");
+  if (view == NULL)
     return;
 
-  active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+  store = GTK_LIST_STORE (gtk_tree_view_get_model (GTK_TREE_VIEW (view)));
+  sel = gtk_tree_view_get_selection (GTK_TREE_VIEW (view));
 
-  g_signal_handlers_block_by_func (combo,
+  g_signal_handlers_block_by_func (sel,
                                    G_CALLBACK (time_out_message_group_changed),
                                    time_out);
-  gtk_combo_box_text_remove_all (GTK_COMBO_BOX_TEXT (combo));
+  gtk_list_store_clear (store);
 
   for (i = 0; time_out->message_groups != NULL &&
               i < time_out->message_groups->len; i++)
     {
       ChronoGuardMessageGroup *g =
           &g_array_index (time_out->message_groups, ChronoGuardMessageGroup, i);
-      gchar *label = g_strdup_printf ("%s%s", g->name,
-                                      g->enabled ? "" : _(" (off)"));
 
-      gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), label);
-      g_free (label);
+      gtk_list_store_append (store, &iter);
+      gtk_list_store_set (store, &iter,
+                          0, g->enabled,
+                          1, g->name != NULL ? g->name : "",
+                          -1);
     }
 
+  active = GPOINTER_TO_INT (
+      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
   if (active < 0 || time_out->message_groups == NULL ||
       (guint) active >= time_out->message_groups->len)
     active = (time_out->message_groups != NULL &&
               time_out->message_groups->len > 0) ? 0 : -1;
 
-  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), active);
   g_object_set_data (G_OBJECT (time_out->plugin), "message-active-group",
                      GINT_TO_POINTER (active));
 
-  g_signal_handlers_unblock_by_func (combo,
+  if (active >= 0)
+    {
+      path = gtk_tree_path_new_from_indices (active, -1);
+      gtk_tree_selection_select_path (sel, path);
+      gtk_tree_path_free (path);
+    }
+
+  g_signal_handlers_unblock_by_func (sel,
                                      G_CALLBACK (time_out_message_group_changed),
                                      time_out);
 
@@ -1422,14 +1471,14 @@ time_out_message_groups_commit (TimeOutPlugin *time_out)
   time_out_message_groups_refresh (time_out);
 }
 
-/* Point the name entry and the enabled switch at the selected group. Called
- * whenever the selection changes, so editing a group always edits the group
- * the user is looking at rather than whichever one was selected last. */
+/* Point the editor's name entry at the selected group. Called whenever the
+ * selection changes (and when the editor opens), so editing a group always
+ * edits the group the user is looking at. The enabled flag lives in the
+ * multi-select list, not in the editor. */
 static void
 time_out_message_sync_group_widgets (TimeOutPlugin *time_out)
 {
   GtkWidget *entry;
-  GtkWidget *check;
   gint       active;
 
   active = GPOINTER_TO_INT (
@@ -1459,27 +1508,28 @@ time_out_message_sync_group_widgets (TimeOutPlugin *time_out)
                                            time_out);
       }
 
-    check = g_object_get_data (G_OBJECT (time_out->plugin),
-                               "message-group-enabled-check");
-    if (check != NULL)
-      {
-        g_signal_handlers_block_by_func (check,
-                                         G_CALLBACK (time_out_message_group_toggled),
-                                         time_out);
-        gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (check),
-                                      group->enabled);
-        g_signal_handlers_unblock_by_func (check,
-                                           G_CALLBACK (time_out_message_group_toggled),
-                                           time_out);
-      }
   }
 }
 
+/* The row selected in the multi-select list is the group being edited. */
 static void
-time_out_message_group_changed (GtkComboBox   *combo,
-                                TimeOutPlugin *time_out)
+time_out_message_group_changed (GtkTreeSelection *selection,
+                                TimeOutPlugin    *time_out)
 {
-  gint active = gtk_combo_box_get_active (combo);
+  GtkTreeModel *model;
+  GtkTreeIter   iter;
+  gint          active = -1;
+
+  if (gtk_tree_selection_get_selected (selection, &model, &iter))
+    {
+      GtkTreePath *path = gtk_tree_model_get_path (model, &iter);
+
+      if (path != NULL)
+        {
+          active = gtk_tree_path_get_indices (path)[0];
+          gtk_tree_path_free (path);
+        }
+    }
 
   g_object_set_data (G_OBJECT (time_out->plugin), "message-active-group",
                      GINT_TO_POINTER (active));
@@ -1514,6 +1564,184 @@ time_out_message_add_group (GtkButton     *button,
                      GINT_TO_POINTER ((gint) new_index));
 
   time_out_message_groups_commit (time_out);
+
+  /* A new group is configured in its own window. Keeping the editor out of
+   * the main tab is what makes the tab readable with many groups. */
+  time_out_message_edit_group (NULL, time_out);
+}
+
+/* Forget the widget pointers owned by the editor dialog when it goes away.
+ * Leaving them set would make later refreshes write into freed widgets. */
+static void
+time_out_message_editor_destroy (GtkWidget     *widget,
+                                 TimeOutPlugin *time_out)
+{
+  g_object_set_data (G_OBJECT (time_out->plugin), "message-editor-dialog", NULL);
+  g_object_set_data (G_OBJECT (time_out->plugin), "message-group-name-entry", NULL);
+  g_object_set_data (G_OBJECT (time_out->plugin), "message-text-view", NULL);
+  g_object_set_data (G_OBJECT (time_out->plugin), "message-text-entry", NULL);
+}
+
+static void
+time_out_message_editor_response (GtkDialog     *dialog,
+                                  gint           response_id,
+                                  TimeOutPlugin *time_out)
+{
+  gtk_widget_destroy (GTK_WIDGET (dialog));
+}
+
+/* Open the group editor in a separate window. Changes are applied as they are
+ * made (the same immediate-save behaviour as the rest of the dialog), so the
+ * Close button never has to decide which edits to keep. */
+static void
+time_out_message_edit_group (GtkButton     *widget,
+                             TimeOutPlugin *time_out)
+{
+  GtkWidget        *dialog;
+  GtkWidget        *content;
+  GtkWidget        *grid;
+  GtkWidget        *label;
+  GtkWidget        *entry;
+  GtkWidget        *view;
+  GtkWidget        *scroll;
+  GtkWidget        *text_view;
+  GtkWidget        *button_box;
+  GtkWidget        *button;
+  GtkListStore     *store;
+  GtkCellRenderer  *renderer;
+  GtkTreeViewColumn *column;
+  ChronoGuardMessageGroup *group;
+  gint              active;
+
+  active = GPOINTER_TO_INT (
+      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+  if (time_out->message_groups == NULL || active < 0 ||
+      (guint) active >= time_out->message_groups->len)
+    return;
+
+  group = &g_array_index (time_out->message_groups,
+                          ChronoGuardMessageGroup, active);
+
+  /* One editor at a time; a second click just raises the existing window. */
+  dialog = g_object_get_data (G_OBJECT (time_out->plugin),
+                              "message-editor-dialog");
+  if (dialog != NULL)
+    {
+      gtk_window_present (GTK_WINDOW (dialog));
+      return;
+    }
+
+  dialog = gtk_dialog_new_with_buttons (_("Edit message group"),
+      GTK_WINDOW (time_out->settings_dialog),
+      GTK_DIALOG_DESTROY_WITH_PARENT,
+      _("_Close"), GTK_RESPONSE_CLOSE,
+      NULL);
+  gtk_window_set_default_size (GTK_WINDOW (dialog), 600, 560);
+  gtk_window_set_position (GTK_WINDOW (dialog), GTK_WIN_POS_CENTER_ON_PARENT);
+  g_object_set_data (G_OBJECT (time_out->plugin), "message-editor-dialog",
+                     dialog);
+  g_signal_connect (dialog, "response",
+                    G_CALLBACK (time_out_message_editor_response), time_out);
+  g_signal_connect (dialog, "destroy",
+                    G_CALLBACK (time_out_message_editor_destroy), time_out);
+
+  content = gtk_dialog_get_content_area (GTK_DIALOG (dialog));
+  grid = gtk_grid_new ();
+  gtk_grid_set_row_spacing (GTK_GRID (grid), 8);
+  gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+  gtk_container_set_border_width (GTK_CONTAINER (grid), 12);
+  gtk_container_add (GTK_CONTAINER (content), grid);
+
+  /* Group name */
+  label = gtk_label_new (_("Group name:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 0, 1, 1);
+
+  entry = gtk_entry_new ();
+  gtk_entry_set_text (GTK_ENTRY (entry), group->name != NULL ? group->name : "");
+  g_signal_connect (entry, "changed",
+                    G_CALLBACK (time_out_message_group_renamed), time_out);
+  gtk_widget_set_hexpand (entry, TRUE);
+  gtk_grid_attach (GTK_GRID (grid), entry, 1, 0, 1, 1);
+  g_object_set_data (G_OBJECT (time_out->plugin), "message-group-name-entry",
+                     entry);
+
+  /* Messages already in the group */
+  label = gtk_label_new (_("Messages:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_widget_set_valign (label, GTK_ALIGN_START);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 2, 1);
+
+  store = gtk_list_store_new (1, G_TYPE_STRING);
+  view = gtk_tree_view_new_with_model (GTK_TREE_MODEL (store));
+  g_object_unref (store);
+  renderer = gtk_cell_renderer_text_new ();
+  g_object_set (renderer, "wrap-mode", PANGO_WRAP_WORD_CHAR,
+                "wrap-width", 460, NULL);
+  column = gtk_tree_view_column_new_with_attributes (_("Text"), renderer,
+                                                     "text", 0, NULL);
+  gtk_tree_view_append_column (GTK_TREE_VIEW (view), column);
+  gtk_tree_view_set_headers_visible (GTK_TREE_VIEW (view), FALSE);
+
+  scroll = gtk_scrolled_window_new (NULL, NULL);
+  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll),
+                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (scroll),
+                                       GTK_SHADOW_IN);
+  gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (scroll), 180);
+  gtk_container_add (GTK_CONTAINER (scroll), view);
+  gtk_widget_set_hexpand (scroll, TRUE);
+  gtk_grid_attach (GTK_GRID (grid), scroll, 0, 2, 2, 1);
+  g_object_set_data (G_OBJECT (time_out->plugin), "message-text-view", view);
+
+  /* A multi-line text view, so one added entry can be a poem rather than a
+   * single line. The whole buffer, newlines included, becomes one message. */
+  text_view = gtk_text_view_new ();
+  gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (text_view), GTK_WRAP_WORD_CHAR);
+  scroll = gtk_scrolled_window_new (NULL, NULL);
+  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll),
+                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (scroll),
+                                       GTK_SHADOW_IN);
+  gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (scroll), 90);
+  gtk_container_add (GTK_CONTAINER (scroll), text_view);
+  gtk_widget_set_hexpand (scroll, TRUE);
+  gtk_grid_attach (GTK_GRID (grid), scroll, 0, 3, 2, 1);
+  g_object_set_data (G_OBJECT (time_out->plugin), "message-text-entry",
+                     text_view);
+
+  label = gtk_label_new (
+      _("One entry is one message and may span several lines. When importing "
+        "a file, put a line containing --- between messages to keep multi-line "
+        "ones together; without it each line is a separate message."));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 4, 2, 1);
+
+  button_box = gtk_button_box_new (GTK_ORIENTATION_HORIZONTAL);
+  gtk_button_box_set_layout (GTK_BUTTON_BOX (button_box), GTK_BUTTONBOX_END);
+  gtk_box_set_spacing (GTK_BOX (button_box), 6);
+
+  button = gtk_button_new_with_label (_("Add"));
+  g_signal_connect (button, "clicked",
+                    G_CALLBACK (time_out_message_add_text), time_out);
+  gtk_container_add (GTK_CONTAINER (button_box), button);
+
+  button = gtk_button_new_with_label (_("Remove"));
+  g_signal_connect (button, "clicked",
+                    G_CALLBACK (time_out_message_remove_text), time_out);
+  gtk_container_add (GTK_CONTAINER (button_box), button);
+
+  button = gtk_button_new_with_label (_("Import from file..."));
+  g_signal_connect (button, "clicked",
+                    G_CALLBACK (time_out_message_import), time_out);
+  gtk_container_add (GTK_CONTAINER (button_box), button);
+
+  gtk_grid_attach (GTK_GRID (grid), button_box, 0, 5, 2, 1);
+
+  gtk_widget_show_all (dialog);
+  time_out_message_sync_group_widgets (time_out);
+  time_out_message_group_list_refresh (time_out);
 }
 
 static void
@@ -1573,39 +1801,57 @@ time_out_message_group_renamed (GtkEntry      *entry,
   time_out_message_groups_commit (time_out);
 }
 
+/* A checkbox in the group list was clicked. The renderer tells us the path,
+ * so any row can be toggled without changing which group is being edited. */
 static void
-time_out_message_group_toggled (GtkToggleButton *button,
-                                TimeOutPlugin   *time_out)
+time_out_message_group_toggled (GtkCellRendererToggle *renderer,
+                                gchar                 *path_string,
+                                TimeOutPlugin         *time_out)
 {
-  gint active;
+  GtkTreePath *path;
+  gint         index;
 
-  active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+  if (time_out->message_groups == NULL || path_string == NULL)
+    return;
 
-  if (time_out->message_groups == NULL || active < 0 ||
-      (guint) active >= time_out->message_groups->len)
+  path = gtk_tree_path_new_from_string (path_string);
+  if (path == NULL)
+    return;
+
+  index = gtk_tree_path_get_indices (path)[0];
+  gtk_tree_path_free (path);
+
+  if (index < 0 || (guint) index >= time_out->message_groups->len)
     return;
 
   {
     ChronoGuardMessageGroup *group =
-        &g_array_index (time_out->message_groups, ChronoGuardMessageGroup, active);
+        &g_array_index (time_out->message_groups, ChronoGuardMessageGroup, index);
 
-    group->enabled = gtk_toggle_button_get_active (button);
+    group->enabled = !group->enabled;
   }
 
   time_out_message_groups_commit (time_out);
 }
 
+/* Add the whole text buffer as one message. Because the editor uses a
+ * multi-line view, a poem pasted in stays a single entry instead of being
+ * split into lines. Surrounding blank lines are trimmed; the internal ones
+ * (between stanzas) are preserved. */
 static void
 time_out_message_add_text (GtkButton     *button,
                            TimeOutPlugin *time_out)
 {
-  GtkWidget *entry;
-  gint       active;
-  const gchar *text;
+  GtkWidget     *text_view;
+  GtkTextBuffer *buffer;
+  GtkTextIter    start;
+  GtkTextIter    end;
+  gint           active;
+  gchar         *text;
 
-  entry = g_object_get_data (G_OBJECT (time_out->plugin), "message-text-entry");
-  if (entry == NULL)
+  text_view = g_object_get_data (G_OBJECT (time_out->plugin),
+                                 "message-text-entry");
+  if (text_view == NULL)
     return;
 
   active = GPOINTER_TO_INT (
@@ -1615,25 +1861,29 @@ time_out_message_add_text (GtkButton     *button,
       (guint) active >= time_out->message_groups->len)
     return;
 
-  text = gtk_entry_get_text (GTK_ENTRY (entry));
+  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (text_view));
+  gtk_text_buffer_get_bounds (buffer, &start, &end);
+  text = g_strstrip (gtk_text_buffer_get_text (buffer, &start, &end, FALSE));
+
   if (text == NULL || *text == '\0')
-    return;
+    {
+      g_free (text);
+      return;
+    }
 
   {
     ChronoGuardMessageGroup *group =
         &g_array_index (time_out->message_groups, ChronoGuardMessageGroup, active);
 
-    g_ptr_array_add (group->texts, g_strdup (text));
+    /* The buffer text is already a fresh allocation, so the array can own it. */
+    g_ptr_array_add (group->texts, text);
   }
 
-  gtk_entry_set_text (GTK_ENTRY (entry), "");
+  gtk_text_buffer_set_text (buffer, "", -1);
   time_out_message_groups_commit (time_out);
 }
 
-/* Remove the selected text from the active group. The tree view has no
- * inline editing on purpose: the texts are short and a one-line entry above
- * is easier to use than an in-place editor, and it keeps the rc format a
- * simple ordered list. */
+/* Remove the selected message from the active group. */
 static void
 time_out_message_remove_text (GtkButton     *button,
                               TimeOutPlugin *time_out)
@@ -1685,6 +1935,7 @@ time_out_message_import (GtkButton     *button,
                          TimeOutPlugin *time_out)
 {
   GtkWidget *chooser;
+  GtkWidget *parent;
   gint       active;
   gint       added;
 
@@ -1695,8 +1946,15 @@ time_out_message_import (GtkButton     *button,
       (guint) active >= time_out->message_groups->len)
     return;
 
+  /* Import is launched from the group editor when it is open; keep the file
+   * chooser in front of that window rather than the settings dialog behind. */
+  parent = g_object_get_data (G_OBJECT (time_out->plugin),
+                              "message-editor-dialog");
+  if (parent == NULL)
+    parent = time_out->settings_dialog;
+
   chooser = gtk_file_chooser_dialog_new (_("Import messages"),
-                                         GTK_WINDOW (time_out->settings_dialog),
+                                         GTK_WINDOW (parent),
                                          GTK_FILE_CHOOSER_ACTION_OPEN,
                                          _("_Cancel"), GTK_RESPONSE_CANCEL,
                                          _("_Open"), GTK_RESPONSE_ACCEPT,
@@ -1718,7 +1976,7 @@ time_out_message_import (GtkButton     *button,
           if (added < 0)
             {
               GtkWidget *msg = gtk_message_dialog_new (
-                  GTK_WINDOW (time_out->settings_dialog),
+                  GTK_WINDOW (parent),
                   GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
                   _("Could not read the file: %s"),
                   error != NULL ? error->message : _("unknown error"));
@@ -1738,28 +1996,34 @@ time_out_message_import (GtkButton     *button,
   gtk_widget_destroy (chooser);
 }
 
-/* Build the "Break message" frame on the Miscellaneous tab: the random switch,
- * the countdown visibility switch, and the group editor. */
+/* Build the "Break message" frame on the Break content tab. Layout:
+ *   - display switches (countdown visibility first, then random messages)
+ *   - message font and break-window position
+ *   - a multi-select list of message groups with New / Edit / Remove buttons
+ * Per-group editing lives in its own window (time_out_message_edit_group),
+ * which keeps this tab readable even with many groups. */
 static void
 time_out_build_message_frame (GtkWidget       *page,
                               XfcePanelPlugin *plugin,
                               TimeOutPlugin   *time_out)
 {
-  GtkWidget *framebox;
-  GtkWidget *bin;
-  GtkWidget *grid;
-  GtkWidget *label;
-  GtkWidget *checkbutton;
-  GtkWidget *combo;
-  GtkWidget *entry;
-  GtkWidget *button;
-  GtkWidget *button_box;
-  GtkWidget *view;
-  GtkWidget *scroll;
-  GtkListStore *store;
-  GtkCellRenderer *renderer;
+  GtkWidget         *framebox;
+  GtkWidget         *bin;
+  GtkWidget         *grid;
+  GtkWidget         *label;
+  GtkWidget         *checkbutton;
+  GtkWidget         *font_button;
+  GtkWidget         *spin;
+  GtkWidget         *button_box;
+  GtkWidget         *button;
+  GtkWidget         *view;
+  GtkWidget         *scroll;
+  GtkListStore      *store;
+  GtkCellRenderer   *renderer;
   GtkTreeViewColumn *column;
+  GtkTreeSelection  *selection;
 
+  /* --- Display switches --- */
   framebox = xfce_gtk_frame_box_new (_("Break message"), &bin);
   gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
   gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
@@ -1771,19 +2035,7 @@ time_out_build_message_frame (GtkWidget       *page,
   gtk_container_add (GTK_CONTAINER (bin), grid);
   gtk_widget_show (grid);
 
-  checkbutton = gtk_check_button_new_with_label (
-      _("Show a random message during breaks"));
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
-                                time_out->random_messages);
-  g_signal_connect (checkbutton, "toggled",
-                    G_CALLBACK (time_out_random_messages_toggled), time_out);
-  gtk_widget_set_tooltip_text (checkbutton,
-      _("Show a message on the break window. Your own message groups are used "
-        "when at least one of them is enabled and non-empty; otherwise the "
-        "built-in messages are shown."));
-  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 0, 2, 1);
-  gtk_widget_show (checkbutton);
-
+  /* Hiding the countdown sits above the random-message switch now. */
   checkbutton = gtk_check_button_new_with_label (
       _("Hide the countdown on the break window"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
@@ -1793,30 +2045,172 @@ time_out_build_message_frame (GtkWidget       *page,
   gtk_widget_set_tooltip_text (checkbutton,
       _("Hides the remaining-time text only. The window still closes by itself "
         "when the break is over, so the break cannot be missed."));
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 0, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  checkbutton = gtk_check_button_new_with_label (
+      _("Show a random message during breaks"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->random_messages);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_random_messages_toggled), time_out);
+  gtk_widget_set_tooltip_text (checkbutton,
+      _("Show a message on the break window. Which messages appear is decided "
+        "by the source switches below and the ticked groups."));
   gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 1, 2, 1);
   gtk_widget_show (checkbutton);
 
-  /* --- Group selector with add/remove --- */
-  label = gtk_label_new (_("Message group:"));
+  /* Built-in messages are now an opt-in source. Untick this together with all
+   * custom groups to show nothing; leave only this ticked for defaults only. */
+  checkbutton = gtk_check_button_new_with_label (
+      _("Use the built-in default messages"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->use_default_messages);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_use_default_messages_toggled), time_out);
+  gtk_widget_set_tooltip_text (checkbutton,
+      _("Include the 6 built-in messages in the random draw. Untick to use "
+        "only your own groups; keep only this ticked to use only the defaults."));
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 2, 2, 1);
+  gtk_widget_show (checkbutton);
+
+  /* --- Message font (family, style and size in one Pango string) --- */
+  label = gtk_label_new (_("Message font:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 2, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 3, 1, 1);
   gtk_widget_show (label);
 
-  combo = gtk_combo_box_text_new ();
-  g_signal_connect (combo, "changed",
+  font_button = gtk_font_button_new ();
+  {
+    PangoFontDescription *desc =
+        pango_font_description_from_string (
+            time_out->message_font != NULL ? time_out->message_font
+                                           : "Sans Bold 12");
+    /* Set the font before connecting "font-set", so constructing the dialog
+     * never writes a default back into the rc file. */
+    gtk_font_chooser_set_font_desc (GTK_FONT_CHOOSER (font_button), desc);
+    pango_font_description_free (desc);
+  }
+  gtk_font_button_set_title (GTK_FONT_BUTTON (font_button),
+                             _("Choose message font"));
+  g_signal_connect (font_button, "font-set",
+                    G_CALLBACK (time_out_message_font_set), time_out);
+  gtk_widget_set_hexpand (font_button, TRUE);
+  gtk_grid_attach (GTK_GRID (grid), font_button, 1, 3, 1, 1);
+  gtk_widget_show (font_button);
+
+  /* --- Break window position --- */
+  label = gtk_label_new (_("Break window position:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_widget_set_valign (label, GTK_ALIGN_START);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 4, 1, 1);
+  gtk_widget_show (label);
+
+  {
+    GtkWidget *pos_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+
+    label = gtk_label_new (_("Left:"));
+    gtk_container_add (GTK_CONTAINER (pos_box), label);
+    gtk_widget_show (label);
+
+    spin = gtk_spin_button_new_with_range (-1, 8192, 1);
+    gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->break_window_x);
+    g_object_set_data (G_OBJECT (spin), "position-axis", GINT_TO_POINTER (0));
+    g_signal_connect (spin, "value-changed",
+                      G_CALLBACK (time_out_window_position_changed), time_out);
+    gtk_container_add (GTK_CONTAINER (pos_box), spin);
+    gtk_widget_show (spin);
+
+    label = gtk_label_new (_("Top:"));
+    gtk_container_add (GTK_CONTAINER (pos_box), label);
+    gtk_widget_show (label);
+
+    spin = gtk_spin_button_new_with_range (-1, 8192, 1);
+    gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->break_window_y);
+    g_object_set_data (G_OBJECT (spin), "position-axis", GINT_TO_POINTER (1));
+    g_signal_connect (spin, "value-changed",
+                      G_CALLBACK (time_out_window_position_changed), time_out);
+    gtk_container_add (GTK_CONTAINER (pos_box), spin);
+    gtk_widget_show (spin);
+
+    gtk_grid_attach (GTK_GRID (grid), pos_box, 1, 4, 1, 1);
+    gtk_widget_show (pos_box);
+  }
+
+  label = gtk_label_new (
+      _("Pixels from the screen origin. -1 centers the window on the active monitor."));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
+  gtk_grid_attach (GTK_GRID (grid), label, 1, 5, 1, 1);
+  gtk_widget_show (label);
+
+  /* --- Message quote groups (several can be ticked at once) --- */
+  framebox = xfce_gtk_frame_box_new (_("Message quote groups"), &bin);
+  gtk_container_set_border_width (GTK_CONTAINER (framebox), 6);
+  gtk_box_pack_start (GTK_BOX (page), framebox, FALSE, TRUE, 0);
+  gtk_widget_show (framebox);
+
+  grid = gtk_grid_new ();
+  gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
+  gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+  gtk_container_add (GTK_CONTAINER (bin), grid);
+  gtk_widget_show (grid);
+
+  label = gtk_label_new (
+      _("Tick the groups to use. Messages from all ticked groups are mixed with the "
+        "built-in defaults (if enabled above) into the random draw."));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 0, 2, 1);
+  gtk_widget_show (label);
+
+  store = gtk_list_store_new (2, G_TYPE_BOOLEAN, G_TYPE_STRING);
+  view = gtk_tree_view_new_with_model (GTK_TREE_MODEL (store));
+  g_object_unref (store);
+  gtk_tree_view_set_headers_visible (GTK_TREE_VIEW (view), FALSE);
+
+  renderer = gtk_cell_renderer_toggle_new ();
+  g_signal_connect (renderer, "toggled",
+                    G_CALLBACK (time_out_message_group_toggled), time_out);
+  column = gtk_tree_view_column_new_with_attributes ("", renderer,
+                                                     "active", 0, NULL);
+  gtk_tree_view_append_column (GTK_TREE_VIEW (view), column);
+
+  renderer = gtk_cell_renderer_text_new ();
+  column = gtk_tree_view_column_new_with_attributes ("", renderer,
+                                                     "text", 1, NULL);
+  gtk_tree_view_append_column (GTK_TREE_VIEW (view), column);
+
+  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (view));
+  g_signal_connect (selection, "changed",
                     G_CALLBACK (time_out_message_group_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), combo, 1, 2, 1, 1);
-  gtk_widget_set_hexpand (combo, TRUE);
-  gtk_widget_show (combo);
-  g_object_set_data (G_OBJECT (plugin), "message-group-combo", combo);
+
+  scroll = gtk_scrolled_window_new (NULL, NULL);
+  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll),
+                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (scroll),
+                                       GTK_SHADOW_IN);
+  gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (scroll), 130);
+  gtk_container_add (GTK_CONTAINER (scroll), view);
+  gtk_widget_set_hexpand (scroll, TRUE);
+  gtk_grid_attach (GTK_GRID (grid), scroll, 0, 1, 2, 1);
+  gtk_widget_show (view);
+  gtk_widget_show (scroll);
+  g_object_set_data (G_OBJECT (plugin), "message-group-view", view);
 
   button_box = gtk_button_box_new (GTK_ORIENTATION_HORIZONTAL);
   gtk_button_box_set_layout (GTK_BUTTON_BOX (button_box), GTK_BUTTONBOX_END);
   gtk_box_set_spacing (GTK_BOX (button_box), 6);
 
-  button = gtk_button_new_with_label (_("Add group"));
+  button = gtk_button_new_with_label (_("New group"));
   g_signal_connect (button, "clicked",
                     G_CALLBACK (time_out_message_add_group), time_out);
+  gtk_container_add (GTK_CONTAINER (button_box), button);
+  gtk_widget_show (button);
+
+  button = gtk_button_new_with_label (_("Edit group"));
+  g_signal_connect (button, "clicked",
+                    G_CALLBACK (time_out_message_edit_group), time_out);
   gtk_container_add (GTK_CONTAINER (button_box), button);
   gtk_widget_show (button);
 
@@ -1826,100 +2220,10 @@ time_out_build_message_frame (GtkWidget       *page,
   gtk_container_add (GTK_CONTAINER (button_box), button);
   gtk_widget_show (button);
 
-  gtk_grid_attach (GTK_GRID (grid), button_box, 1, 3, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), button_box, 0, 2, 2, 1);
   gtk_widget_show (button_box);
 
-  /* --- Name + enabled --- */
-  label = gtk_label_new (_("Group name:"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 4, 1, 1);
-  gtk_widget_show (label);
-
-  entry = gtk_entry_new ();
-  g_signal_connect (entry, "changed",
-                    G_CALLBACK (time_out_message_group_renamed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), entry, 1, 4, 1, 1);
-  gtk_widget_set_hexpand (entry, TRUE);
-  gtk_widget_show (entry);
-  g_object_set_data (G_OBJECT (plugin), "message-group-name-entry", entry);
-
-  checkbutton = gtk_check_button_new_with_label (_("Use this group"));
-  g_signal_connect (checkbutton, "toggled",
-                    G_CALLBACK (time_out_message_group_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (grid), checkbutton, 1, 5, 1, 1);
-  gtk_widget_show (checkbutton);
-  g_object_set_data (G_OBJECT (plugin), "message-group-enabled-check", checkbutton);
-
-  /* --- Texts --- */
-  label = gtk_label_new (_("Messages:"));
-  gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_widget_set_valign (label, GTK_ALIGN_START);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 6, 1, 1);
-  gtk_widget_show (label);
-
-  store = gtk_list_store_new (1, G_TYPE_STRING);
-  view = gtk_tree_view_new_with_model (GTK_TREE_MODEL (store));
-  g_object_unref (store);
-
-  renderer = gtk_cell_renderer_text_new ();
-  g_object_set (renderer, "wrap-mode", PANGO_WRAP_WORD_CHAR,
-                "wrap-width", 380, NULL);
-  column = gtk_tree_view_column_new_with_attributes (_("Text"), renderer,
-                                                     "text", 0, NULL);
-  gtk_tree_view_append_column (GTK_TREE_VIEW (view), column);
-  gtk_tree_view_set_headers_visible (GTK_TREE_VIEW (view), FALSE);
-
-  scroll = gtk_scrolled_window_new (NULL, NULL);
-  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll),
-                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-  gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (scroll), 110);
-  gtk_container_add (GTK_CONTAINER (scroll), view);
-  gtk_widget_show (view);
-  gtk_grid_attach (GTK_GRID (grid), scroll, 1, 6, 1, 1);
-  gtk_widget_set_hexpand (scroll, TRUE);
-  gtk_widget_show (scroll);
-  g_object_set_data (G_OBJECT (plugin), "message-text-view", view);
-
-  /* One-line entry + Add, so adding a message never needs a second dialog. */
-  entry = gtk_entry_new ();
-  gtk_entry_set_placeholder_text (GTK_ENTRY (entry),
-                                  _("Type a message and press Add"));
-  g_signal_connect (entry, "activate",
-                    G_CALLBACK (time_out_message_add_text), time_out);
-  gtk_grid_attach (GTK_GRID (grid), entry, 1, 7, 1, 1);
-  gtk_widget_set_hexpand (entry, TRUE);
-  gtk_widget_show (entry);
-  g_object_set_data (G_OBJECT (plugin), "message-text-entry", entry);
-
-  button_box = gtk_button_box_new (GTK_ORIENTATION_HORIZONTAL);
-  gtk_button_box_set_layout (GTK_BUTTON_BOX (button_box), GTK_BUTTONBOX_END);
-  gtk_box_set_spacing (GTK_BOX (button_box), 6);
-
-  button = gtk_button_new_with_label (_("Add"));
-  g_signal_connect (button, "clicked",
-                    G_CALLBACK (time_out_message_add_text), time_out);
-  gtk_container_add (GTK_CONTAINER (button_box), button);
-  gtk_widget_show (button);
-
-  button = gtk_button_new_with_label (_("Remove"));
-  g_signal_connect (button, "clicked",
-                    G_CALLBACK (time_out_message_remove_text), time_out);
-  gtk_container_add (GTK_CONTAINER (button_box), button);
-  gtk_widget_show (button);
-
-  button = gtk_button_new_with_label (_("Import from file..."));
-  gtk_widget_set_tooltip_text (button,
-      _("Append one message per line from a plain text file. Blank lines are "
-        "skipped and each line is trimmed."));
-  g_signal_connect (button, "clicked",
-                    G_CALLBACK (time_out_message_import), time_out);
-  gtk_container_add (GTK_CONTAINER (button_box), button);
-  gtk_widget_show (button);
-
-  gtk_grid_attach (GTK_GRID (grid), button_box, 1, 8, 1, 1);
-  gtk_widget_show (button_box);
-
-  /* Fill the widgets from the loaded groups. */
+  /* Fill the group list from the loaded configuration. */
   time_out_message_groups_refresh (time_out);
 }
 
@@ -2386,6 +2690,24 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_widget_set_hexpand (combo, TRUE);
   gtk_widget_show (combo);
 
+  /* Preview the break window with the current settings. Placed next to the
+   * action selector because "what will it look like" is a question about the
+   * action as much as about the font and the position below. */
+  {
+    GtkWidget *preview_button = gtk_button_new_with_label (_("Preview"));
+
+    gtk_widget_set_tooltip_text (preview_button,
+        _("Show the break window with the current position, size, font and "
+          "message. It closes itself after a few seconds, or on the next "
+          "click."));
+    g_signal_connect (preview_button, "clicked",
+                      G_CALLBACK (time_out_preview_break), time_out);
+    gtk_grid_attach (GTK_GRID (grid), preview_button, 2, 0, 1, 1);
+    gtk_widget_set_valign (preview_button, GTK_ALIGN_CENTER);
+    gtk_widget_show (preview_button);
+    g_object_set_data (G_OBJECT (plugin), "break-preview-button", preview_button);
+  }
+
   label = gtk_label_new (_("Image file or folder:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
@@ -2423,37 +2745,106 @@ time_out_configure (XfcePanelPlugin *plugin,
   /* --- Additional image files ---
    * A small list next to the folder: a folder is convenient for a set that
    * changes, a list is needed for three specific pictures kept in different
-   * places. Both are merged and de-duplicated when the break starts. */
+   * places. Both are merged and de-duplicated when the break starts.
+   *
+   * The box gets an explicit border and a placeholder line. Without them the
+   * empty text view was invisible on themes where a text view and the dialog
+   * background are the same colour, which read as "there is nothing to
+   * configure here". */
   label = gtk_label_new (_("Extra image files:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_widget_set_valign (label, GTK_ALIGN_START);
   gtk_grid_attach (GTK_GRID (grid), label, 0, 3, 1, 1);
   gtk_widget_show (label);
 
-  image_view = gtk_text_view_new ();
-  gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (image_view), GTK_WRAP_WORD_CHAR);
-  gtk_widget_set_tooltip_text (image_view,
-      _("One image path per line. These are added to the folder above; "
-        "duplicates are ignored. Use Add... to pick files instead of typing "
-        "paths."));
-  if (time_out->break_image_list != NULL)
-    {
-      GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (image_view));
-      gtk_text_buffer_set_text (buf, time_out->break_image_list, -1);
-    }
   {
-    GtkWidget *sw = gtk_scrolled_window_new (NULL, NULL);
-    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (sw),
-                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (sw), 60);
-    gtk_container_add (GTK_CONTAINER (sw), image_view);
-    gtk_widget_show (image_view);
-    gtk_grid_attach (GTK_GRID (grid), sw, 1, 3, 1, 1);
-    gtk_widget_set_hexpand (sw, TRUE);
-    gtk_widget_show (sw);
-    g_object_set_data (G_OBJECT (plugin), "break-image-list-view", image_view);
-    g_object_set_data (G_OBJECT (plugin), "break-image-list-scroll", sw);
-    gtk_widget_set_sensitive (sw, time_out->break_action == BREAK_ACTION_IMAGE);
+    GtkWidget *list_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *add_button;
+
+    image_view = gtk_text_view_new ();
+    gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (image_view), GTK_WRAP_WORD_CHAR);
+    gtk_text_view_set_accepts_tab (GTK_TEXT_VIEW (image_view), FALSE);
+    /* A greyed-out hint is the only cue a GtkTextView offers for "type here";
+     * an empty one is just a blank rectangle. GTK 3.24 has no placeholder API
+     * for text views, so the hint is drawn by a helper that watches the
+     * buffer and shows or hides a label on top of the view. */
+    gtk_widget_set_tooltip_text (image_view,
+        _("One image path per line. These are added to the folder above; "
+          "duplicates are ignored."));
+    if (time_out->break_image_list != NULL)
+      {
+        GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (image_view));
+        gtk_text_buffer_set_text (buf, time_out->break_image_list, -1);
+      }
+
+    {
+      GtkWidget *sw = gtk_scrolled_window_new (NULL, NULL);
+      GtkWidget *overlay;
+      GtkWidget *placeholder;
+
+      gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (sw),
+                                      GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+      gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (sw), 60);
+      /* GTK_SHADOW_IN draws the frame the eye reads as "an input box". The
+       * default for a scrolled window is no shadow, which is why the control
+       * looked like empty space before. */
+      gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (sw),
+                                           GTK_SHADOW_IN);
+      gtk_container_add (GTK_CONTAINER (sw), image_view);
+      gtk_widget_show (image_view);
+
+      /* An empty text view is an empty rectangle; a dim hint over it says
+       * "you can type here". GTK 3 has no placeholder API for text views, so
+       * a label is laid over the scrolled window and hidden as soon as the
+       * buffer has any text. */
+      overlay = gtk_overlay_new ();
+      gtk_container_add (GTK_CONTAINER (overlay), sw);
+      placeholder = gtk_label_new (_("One image path per line, or use Add..."));
+      gtk_label_set_xalign (GTK_LABEL (placeholder), 0);
+      gtk_widget_set_halign (placeholder, GTK_ALIGN_START);
+      gtk_widget_set_valign (placeholder, GTK_ALIGN_START);
+      gtk_widget_set_margin_start (placeholder, 7);
+      gtk_widget_set_margin_top (placeholder, 5);
+      gtk_widget_set_no_show_all (placeholder, TRUE);
+      gtk_widget_set_sensitive (placeholder, FALSE);
+      gtk_overlay_add_overlay (GTK_OVERLAY (overlay), placeholder);
+      g_object_set_data (G_OBJECT (plugin), "break-image-list-placeholder",
+                         placeholder);
+
+      {
+        gboolean empty = (time_out->break_image_list == NULL ||
+                          *time_out->break_image_list == '\0');
+        if (empty)
+          gtk_widget_show (placeholder);
+      }
+
+      gtk_widget_set_hexpand (overlay, TRUE);
+      gtk_box_pack_start (GTK_BOX (list_box), overlay, TRUE, TRUE, 0);
+      gtk_widget_show (overlay);
+      gtk_widget_show (sw);
+      g_object_set_data (G_OBJECT (plugin), "break-image-list-view", image_view);
+      g_object_set_data (G_OBJECT (plugin), "break-image-list-scroll", sw);
+      gtk_widget_set_sensitive (overlay, time_out->break_action == BREAK_ACTION_IMAGE);
+      g_object_set_data (G_OBJECT (plugin), "break-image-list-frame", overlay);
+    }
+
+    /* The tooltip used to promise an "Add..." button that never existed.
+     * Typing a full path is fine for one file, unpleasant for five, so the
+     * button picks files and appends them to the box above. */
+    add_button = gtk_button_new_with_label (_("Add..."));
+    gtk_widget_set_valign (add_button, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text (add_button,
+        _("Pick image files and append their paths to the list on the left."));
+    g_signal_connect (add_button, "clicked",
+                      G_CALLBACK (time_out_image_list_add_files), time_out);
+    gtk_box_pack_start (GTK_BOX (list_box), add_button, FALSE, FALSE, 0);
+    gtk_widget_show (add_button);
+    gtk_widget_set_sensitive (add_button,
+                              time_out->break_action == BREAK_ACTION_IMAGE);
+    g_object_set_data (G_OBJECT (plugin), "break-image-list-add", add_button);
+
+    gtk_grid_attach (GTK_GRID (grid), list_box, 1, 3, 1, 1);
+    gtk_widget_show (list_box);
   }
   g_signal_connect (gtk_text_view_get_buffer (GTK_TEXT_VIEW (image_view)),
                     "changed", G_CALLBACK (time_out_image_list_changed), time_out);
@@ -2470,15 +2861,19 @@ time_out_configure (XfcePanelPlugin *plugin,
   g_object_set_data (G_OBJECT (plugin), "break-image-rotate-spin", spin);
   gtk_widget_set_sensitive (spin, time_out->break_action == BREAK_ACTION_IMAGE);
 
+  /* Rows 5 and 6 are free: the image widgets occupy 1-4 and the command block
+   * starts at 7. The video widgets used to be packed into row 2, which the
+   * image folder already owned, so GTK drew "Image folder" and "Video file"
+   * on top of each other. */
   label = gtk_label_new (_("Video file:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 2, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 5, 1, 1);
   gtk_widget_show (label);
   filebutton = gtk_file_chooser_button_new (_("Select break video"), GTK_FILE_CHOOSER_ACTION_OPEN);
   if (time_out->break_video_path != NULL)
     gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_video_path);
   g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_video_file_set), time_out);
-  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 2, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 5, 1, 1);
   gtk_widget_set_hexpand (filebutton, TRUE);
   gtk_widget_show (filebutton);
   g_object_set_data (G_OBJECT (plugin), "break-video-filebutton", filebutton);
@@ -2487,7 +2882,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   label = gtk_label_new (_("If the video ends before the break, it will loop until the break is over."));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_widget_set_sensitive (label, FALSE);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 5, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 6, 2, 1);
   gtk_widget_show (label);
   g_object_set_data (G_OBJECT (plugin), "break-video-hint", label);
 
@@ -2502,13 +2897,13 @@ time_out_configure (XfcePanelPlugin *plugin,
                                 time_out->break_command_enabled);
   g_signal_connect (checkbutton, "toggled",
                     G_CALLBACK (time_out_break_command_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 6, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 7, 2, 1);
   gtk_widget_show (checkbutton);
   g_object_set_data (G_OBJECT (plugin), "break-command-check", checkbutton);
 
   label = gtk_label_new (_("Command:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 7, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 8, 1, 1);
   gtk_widget_show (label);
   g_object_set_data (G_OBJECT (plugin), "break-command-label", label);
 
@@ -2523,7 +2918,7 @@ time_out_configure (XfcePanelPlugin *plugin,
     gtk_entry_set_text (GTK_ENTRY (entry), time_out->break_command);
   g_signal_connect (entry, "changed",
                     G_CALLBACK (time_out_break_command_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), entry, 1, 7, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), entry, 1, 8, 1, 1);
   gtk_widget_set_hexpand (entry, TRUE);
   gtk_widget_show (entry);
   g_object_set_data (G_OBJECT (plugin), "break-command-entry", entry);
@@ -2531,22 +2926,22 @@ time_out_configure (XfcePanelPlugin *plugin,
   /* The command row is only meaningful once the switch is on. */
   time_out_break_command_update_sensitivity (time_out);
 
-  /* Fade-in keeps its own rows below the command block (8 and 9) so that the
+  /* Fade-in keeps its own rows below the command block (9 and 10) so that the
    * two groups never share a grid row. */
   checkbutton = gtk_check_button_new_with_label (_("Fade in when breaks start"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->fade_in);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_fade_in_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 8, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 9, 2, 1);
   gtk_widget_show (checkbutton);
 
   label = gtk_label_new (_("Fade in duration (milliseconds):"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 9, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 10, 1, 1);
   gtk_widget_show (label);
   spin = gtk_spin_button_new_with_range (100, 10000, 100);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->fade_in_duration_ms);
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_fade_duration_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), spin, 1, 9, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 10, 1, 1);
   gtk_widget_show (spin);
 
   /* ============================================================
@@ -3146,6 +3541,29 @@ time_out_break_action_changed (GtkComboBox *combo,
   if (filebutton != NULL)
     gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
 
+  /* The other image widgets are part of the same feature and used to stay
+   * enabled whatever the action was, which made it unclear whether they had
+   * any effect. Follow the same rule as the single-image button. */
+  {
+    static const gchar *image_keys[] = {
+      "break-image-dir-filebutton",
+      "break-image-list-scroll",
+      "break-image-list-add",
+      "break-image-rotate-spin",
+      NULL
+    };
+    gint i;
+
+    for (i = 0; image_keys[i] != NULL; i++)
+      {
+        GtkWidget *w = g_object_get_data (G_OBJECT (time_out->plugin),
+                                          image_keys[i]);
+        if (w != NULL)
+          gtk_widget_set_sensitive (w,
+                                    time_out->break_action == BREAK_ACTION_IMAGE);
+      }
+  }
+
   filebutton = g_object_get_data (G_OBJECT (time_out->plugin), "break-video-filebutton");
   if (filebutton != NULL)
     gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_VIDEO);
@@ -3199,6 +3617,108 @@ time_out_image_dir_set (GtkFileChooserButton *button,
 }
 
 
+/* Pick one or more images and append their paths to the extra-file list.
+ *
+ * Appending rather than replacing is the point: the box is a set that grows.
+ * Paths already present are skipped so picking the same picture twice does
+ * not create duplicate lines (the collector de-duplicates anyway, but a list
+ * with repeated lines is confusing to read). */
+static void
+time_out_image_list_add_files (GtkButton     *button,
+                               TimeOutPlugin *time_out)
+{
+  GtkWidget *dialog;
+  GtkWidget *view;
+  GtkTextBuffer *buffer;
+  GSList    *files;
+  GSList    *lp;
+  GString   *added;
+
+  g_return_if_fail (GTK_IS_BUTTON (button));
+  g_return_if_fail (time_out != NULL);
+
+  dialog = gtk_file_chooser_dialog_new (
+      _("Add image files"),
+      GTK_WINDOW (gtk_widget_get_toplevel (GTK_WIDGET (button))),
+      GTK_FILE_CHOOSER_ACTION_OPEN,
+      _("_Cancel"), GTK_RESPONSE_CANCEL,
+      _("_Add"), GTK_RESPONSE_ACCEPT,
+      NULL);
+  gtk_file_chooser_set_select_multiple (GTK_FILE_CHOOSER (dialog), TRUE);
+
+  {
+    GtkFileFilter *filter = gtk_file_filter_new ();
+    gtk_file_filter_set_name (filter, _("Image files"));
+    gtk_file_filter_add_pixbuf_formats (filter);
+    gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (dialog), filter);
+  }
+
+  if (gtk_dialog_run (GTK_DIALOG (dialog)) != GTK_RESPONSE_ACCEPT)
+    {
+      gtk_widget_destroy (dialog);
+      return;
+    }
+
+  files = gtk_file_chooser_get_filenames (GTK_FILE_CHOOSER (dialog));
+
+  view = g_object_get_data (G_OBJECT (time_out->plugin),
+                            "break-image-list-view");
+  if (view == NULL)
+    {
+      g_slist_free_full (files, g_free);
+      gtk_widget_destroy (dialog);
+      return;
+    }
+
+  buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+
+  {
+    GtkTextIter start, end;
+    gchar *existing;
+
+    gtk_text_buffer_get_bounds (buffer, &start, &end);
+    existing = gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+    added = g_string_new (existing);
+    g_free (existing);
+  }
+
+  for (lp = files; lp != NULL; lp = lp->next)
+    {
+      const gchar *path = lp->data;
+
+      if (!chronoguard_images_is_supported (path))
+        continue;
+
+      /* Skip a path that is already in the box, on its own line. */
+      {
+        gchar **lines = g_strsplit (added->str, "\n", -1);
+        gboolean found = FALSE;
+        gint i;
+
+        for (i = 0; lines[i] != NULL && !found; i++)
+          {
+            if (g_strcmp0 (g_strstrip (lines[i]), path) == 0)
+              found = TRUE;
+          }
+        g_strfreev (lines);
+
+        if (found)
+          continue;
+      }
+
+      if (added->len > 0 && added->str[added->len - 1] != '\n')
+        g_string_append_c (added, '\n');
+      g_string_append (added, path);
+    }
+
+  gtk_text_buffer_set_text (buffer, added->str, -1);
+  g_string_free (added, TRUE);
+
+  g_slist_free_full (files, g_free);
+  gtk_widget_destroy (dialog);
+}
+
+
 /* The extra-file list is edited as text, so every keystroke writes it out.
  * That is cheap (one short string) and means a half-typed path is what gets
  * saved, which is what a text box implies. */
@@ -3219,6 +3739,21 @@ time_out_image_list_changed (GtkTextBuffer *buffer,
   g_free (time_out->break_image_list);
   time_out->break_image_list = text;
   time_out_save_settings (time_out);
+
+  /* An empty text view is indistinguishable from blank space, so a dim hint
+   * sits on top of it until there is something to read. */
+  {
+    GtkWidget *placeholder = g_object_get_data (G_OBJECT (time_out->plugin),
+                                               "break-image-list-placeholder");
+
+    if (placeholder != NULL)
+      {
+        if (text == NULL || *text == '\0')
+          gtk_widget_show (placeholder);
+        else
+          gtk_widget_hide (placeholder);
+      }
+  }
 }
 
 
@@ -3357,6 +3892,19 @@ time_out_random_messages_toggled (GtkToggleButton *toggle_button,
 
 
 static void
+time_out_use_default_messages_toggled (GtkToggleButton *toggle_button,
+                                       TimeOutPlugin   *time_out)
+{
+  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->use_default_messages = gtk_toggle_button_get_active (toggle_button);
+
+  time_out_save_settings (time_out);
+}
+
+
+static void
 time_out_hide_break_countdown_toggled (GtkToggleButton *toggle_button,
                                        TimeOutPlugin   *time_out)
 {
@@ -3366,6 +3914,71 @@ time_out_hide_break_countdown_toggled (GtkToggleButton *toggle_button,
   time_out->hide_break_countdown = gtk_toggle_button_get_active (toggle_button);
 
   time_out_save_settings (time_out);
+}
+
+
+/* A Pango font string such as "Sans Bold 16" sets family, weight and size in
+ * one go. GtkFontButton starts at the current setting, so an untouched button
+ * never overwrites a font the user hand-edited into the rc file. */
+static void
+time_out_message_font_set (GtkFontButton *button,
+                           TimeOutPlugin *time_out)
+{
+  PangoFontDescription *desc;
+  gchar                *font;
+
+  g_return_if_fail (GTK_IS_FONT_BUTTON (button));
+  g_return_if_fail (time_out != NULL);
+
+  desc = gtk_font_chooser_get_font_desc (GTK_FONT_CHOOSER (button));
+  font = desc != NULL ? pango_font_description_to_string (desc) : NULL;
+  if (desc != NULL)
+    pango_font_description_free (desc);
+
+  g_free (time_out->message_font);
+  time_out->message_font = (font != NULL && *font != '\0') ? font : NULL;
+  if (time_out->message_font == NULL)
+    g_free (font);
+  time_out_lock_screen_set_message_font (time_out->lock_screen,
+                                         time_out->message_font);
+  time_out_save_settings (time_out);
+
+  /* A font change re-sizes the message label, and the window is sized from
+   * its content. Re-run the preview so the new size is visible at once
+   * instead of only on the next preview. */
+  time_out_refresh_preview (time_out);
+}
+
+
+/* One callback for both spin buttons. They carry a "position-axis" data key
+ * so the same handler knows which field to write. */
+static void
+time_out_window_position_changed (GtkSpinButton *spin_button,
+                                  TimeOutPlugin *time_out)
+{
+  gint axis;
+
+  g_return_if_fail (GTK_IS_SPIN_BUTTON (spin_button));
+  g_return_if_fail (time_out != NULL);
+
+  axis = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (spin_button),
+                                             "position-axis"));
+  if (axis == 0)
+    time_out->break_window_x = gtk_spin_button_get_value_as_int (spin_button);
+  else
+    time_out->break_window_y = gtk_spin_button_get_value_as_int (spin_button);
+
+  time_out_lock_screen_set_window_position (time_out->lock_screen,
+                                            time_out->break_window_x,
+                                            time_out->break_window_y);
+  time_out_save_settings (time_out);
+
+  /* The window already moved itself (set_window_position handles the live
+   * case); nothing to re-preview beyond that, since moving does not change
+   * the size. Kept for symmetry with the font handler in case the window had
+   * to be re-measured. */
+  if (time_out_lock_screen_preview_active (time_out->lock_screen))
+    time_out_refresh_preview (time_out);
 }
 
 
@@ -3721,6 +4334,9 @@ time_out_load_settings (TimeOutPlugin *time_out)
   gchar   *break_image_list = NULL;
   gint     image_rotate_seconds = DEFAULT_IMAGE_ROTATE_SECONDS;
   gboolean hide_break_countdown = DEFAULT_HIDE_BREAK_COUNTDOWN;
+  gchar   *message_font = NULL;
+  gint     break_window_x = DEFAULT_BREAK_WINDOW_X;
+  gint     break_window_y = DEFAULT_BREAK_WINDOW_Y;
   gchar   *break_video_path = NULL;
   gboolean break_command_enabled = DEFAULT_BREAK_COMMAND_ENABLED;
   gchar   *break_command = NULL;
@@ -3728,6 +4344,7 @@ time_out_load_settings (TimeOutPlugin *time_out)
   gboolean fade_in = DEFAULT_FADE_IN;
   gint     fade_in_duration_ms = DEFAULT_FADE_IN_DURATION_MS;
   gboolean random_messages = DEFAULT_RANDOM_MESSAGES;
+  gboolean use_default_messages = DEFAULT_USE_DEFAULT_MESSAGES;
   gboolean persist_state = DEFAULT_PERSIST_STATE;
   gboolean allow_cancel = DEFAULT_ALLOW_CANCEL;
   gint     cancel_window_seconds = DEFAULT_CANCEL_WINDOW_SECONDS;
@@ -3792,6 +4409,9 @@ time_out_load_settings (TimeOutPlugin *time_out)
           break_image_list = g_strdup (xfce_rc_read_entry (rc, "break-image-list", ""));
           image_rotate_seconds = xfce_rc_read_int_entry (rc, "chronoguard-image-rotate-seconds", image_rotate_seconds);
           hide_break_countdown = xfce_rc_read_bool_entry (rc, "chronoguard-hide-break-countdown", hide_break_countdown);
+          message_font = g_strdup (xfce_rc_read_entry (rc, "chronoguard-message-font", ""));
+          break_window_x = xfce_rc_read_int_entry (rc, "chronoguard-break-window-x", break_window_x);
+          break_window_y = xfce_rc_read_int_entry (rc, "chronoguard-break-window-y", break_window_y);
           break_video_path = g_strdup (xfce_rc_read_entry (rc, "break-video-path", ""));
           break_command_enabled = xfce_rc_read_bool_entry (rc, "chronoguard-break-command-enabled", break_command_enabled);
           break_command = g_strdup (xfce_rc_read_entry (rc, "break-command", ""));
@@ -3799,6 +4419,7 @@ time_out_load_settings (TimeOutPlugin *time_out)
           fade_in = xfce_rc_read_bool_entry (rc, "chronoguard-fade-in", fade_in);
           fade_in_duration_ms = xfce_rc_read_int_entry (rc, "chronoguard-fade-in-duration-ms", fade_in_duration_ms);
           random_messages = xfce_rc_read_bool_entry (rc, "chronoguard-random-messages", random_messages);
+          use_default_messages = xfce_rc_read_bool_entry (rc, "chronoguard-use-default-messages", use_default_messages);
           persist_state = xfce_rc_read_bool_entry (rc, "chronoguard-persist-state", persist_state);
           allow_cancel = xfce_rc_read_bool_entry (rc, "chronoguard-allow-cancel", allow_cancel);
           cancel_window_seconds = xfce_rc_read_int_entry (rc, "chronoguard-cancel-window-seconds", cancel_window_seconds);
@@ -3896,7 +4517,18 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->fade_in = fade_in;
   time_out->fade_in_duration_ms = fade_in_duration_ms;
   time_out->random_messages = random_messages;
+  time_out->use_default_messages = use_default_messages;
   time_out->hide_break_countdown = hide_break_countdown;
+  g_free (time_out->message_font);
+  if (message_font != NULL && *message_font != '\0')
+    time_out->message_font = message_font;
+  else
+    {
+      g_free (message_font);
+      time_out->message_font = NULL;
+    }
+  time_out->break_window_x = break_window_x;
+  time_out->break_window_y = break_window_y;
   time_out->persist_state = persist_state;
   time_out->allow_cancel = allow_cancel;
   time_out->cancel_window_seconds = cancel_window_seconds;
@@ -3933,6 +4565,15 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->break_window_language = break_window_language;
   time_out_lock_screen_set_language (time_out->lock_screen,
                                      (TimeOutLang) break_window_language);
+
+  /* Message font and break-window position are applied here as well as from
+   * their callbacks, so a value written by hand into the rc file is honoured
+   * on the next start. */
+  time_out_lock_screen_set_message_font (time_out->lock_screen,
+                                         time_out->message_font);
+  time_out_lock_screen_set_window_position (time_out->lock_screen,
+                                            time_out->break_window_x,
+                                            time_out->break_window_y);
 
   /* Apply the global UI language and panel reminder visibility */
   chronoguard_apply_ui_language (time_out->ui_language);
@@ -4035,7 +4676,12 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_bool_entry (rc, "chronoguard-fade-in", time_out->fade_in);
           xfce_rc_write_int_entry (rc, "chronoguard-fade-in-duration-ms", time_out->fade_in_duration_ms);
           xfce_rc_write_bool_entry (rc, "chronoguard-random-messages", time_out->random_messages);
+          xfce_rc_write_bool_entry (rc, "chronoguard-use-default-messages", time_out->use_default_messages);
           xfce_rc_write_bool_entry (rc, "chronoguard-hide-break-countdown", time_out->hide_break_countdown);
+          xfce_rc_write_entry (rc, "chronoguard-message-font",
+                               time_out->message_font != NULL ? time_out->message_font : "");
+          xfce_rc_write_int_entry (rc, "chronoguard-break-window-x", time_out->break_window_x);
+          xfce_rc_write_int_entry (rc, "chronoguard-break-window-y", time_out->break_window_y);
           xfce_rc_write_bool_entry (rc, "chronoguard-persist-state", time_out->persist_state);
           xfce_rc_write_bool_entry (rc, "chronoguard-allow-cancel", time_out->allow_cancel);
           xfce_rc_write_int_entry (rc, "chronoguard-cancel-window-seconds", time_out->cancel_window_seconds);
@@ -4505,6 +5151,192 @@ time_out_start_break_countdown (TimeOutPlugin *time_out,
 
 
 
+/* Choose the message the break window shows.
+ *
+ * Both sources are optional: the built-in table takes part only when "use
+ * default messages" is ticked, and each custom group takes part when it is
+ * enabled and non-empty. They compete in ONE weighted draw, so ticking only
+ * the built-ins gives "defaults only", ticking only custom groups gives
+ * "custom only", and ticking both mixes them proportionally. As a last resort,
+ * when every source is off we still fall back to the built-ins so a fresh
+ * install never shows an empty message area.
+ *
+ * Split out of time_out_start_lock_countdown so the settings dialog can
+ * preview the window with a real message in it. A preview that showed a
+ * hard-coded placeholder would not answer "is my font big enough for my
+ * poems", which is exactly what it is for. */
+static void
+time_out_pick_break_message (TimeOutPlugin *time_out)
+{
+  g_return_if_fail (time_out != NULL);
+
+  if (time_out->random_messages)
+    {
+      guint custom_count = (time_out->message_groups != NULL)
+          ? chronoguard_messages_enabled_count (time_out->message_groups) : 0;
+      guint default_count = time_out->use_default_messages
+          ? BREAK_MESSAGE_COUNT : 0;
+      guint total = custom_count + default_count;
+
+      /* If the user switched off every source, keep the fallback rather than
+       * showing nothing at all. */
+      if (total == 0)
+        default_count = BREAK_MESSAGE_COUNT;
+
+      if (g_random_int_range (0, (gint) (default_count + custom_count)) <
+          (gint) default_count)
+        {
+          gint index = (gint) g_random_int_range (0, (gint) default_count);
+          time_out_lock_screen_set_message_index (time_out->lock_screen, index);
+        }
+      else
+        {
+          gchar *custom = chronoguard_messages_pick_random (
+              time_out->message_groups);
+
+          if (custom != NULL)
+            {
+              time_out_lock_screen_set_message_text (time_out->lock_screen, custom);
+              g_free (custom);
+            }
+          else
+            {
+              /* Defensive: custom_count > 0 but pick failed. Fall back. */
+              gint index = (gint) g_random_int_range (0, BREAK_MESSAGE_COUNT);
+              time_out_lock_screen_set_message_index (time_out->lock_screen, index);
+            }
+        }
+    }
+  else
+    {
+      time_out_lock_screen_set_message_text (time_out->lock_screen, NULL);
+      time_out_lock_screen_set_message_index (time_out->lock_screen, -1);
+    }
+}
+
+
+
+/* Re-run a preview that is already on screen, so a change to the font, the
+ * position or the message shows up immediately instead of only on the next
+ * preview. Does nothing when no preview is running. */
+static void
+time_out_refresh_preview (TimeOutPlugin *time_out)
+{
+  g_return_if_fail (time_out != NULL);
+
+  if (!time_out_lock_screen_preview_active (time_out->lock_screen))
+    return;
+
+  time_out_pick_break_message (time_out);
+  time_out_lock_screen_set_countdown_visible (time_out->lock_screen,
+                                              !time_out->hide_break_countdown);
+  time_out_lock_screen_show_preview (time_out->lock_screen,
+                                     time_out->lock_countdown_seconds);
+}
+
+
+
+/* "Preview" button in the settings dialog.
+ *
+ * Shows the real break window with the current settings, so the position, the
+ * size, the font and the message can be judged instead of guessed. Deliberately
+ * a preview and not a real break: no countdown runs, the panel timer is not
+ * touched, and the window closes itself after a few seconds or on the next
+ * click. */
+static void
+time_out_preview_break (GtkButton     *button,
+                        TimeOutPlugin *time_out)
+{
+  g_return_if_fail (GTK_IS_BUTTON (button));
+  g_return_if_fail (time_out != NULL);
+
+  /* Nothing to preview when the break is meant to be silent on screen. Say so
+   * instead of showing a window that the real break would not show. */
+  if (time_out->break_action == BREAK_ACTION_NONE)
+    {
+      GtkWidget *dialog;
+
+      dialog = gtk_message_dialog_new (
+          GTK_WINDOW (time_out->settings_dialog),
+          GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+          GTK_MESSAGE_INFO, GTK_BUTTONS_OK,
+          "%s", _("This break action shows nothing on screen."));
+      gtk_message_dialog_format_secondary_text (
+          GTK_MESSAGE_DIALOG (dialog),
+          "%s", _("Pick another action to preview the break window."));
+      g_signal_connect (dialog, "response", G_CALLBACK (gtk_widget_destroy), NULL);
+      gtk_widget_show (dialog);
+      return;
+    }
+
+  /* Bring the window's appearance in line with what a real break would do, so
+   * the preview answers the whole question and not just the font. Order
+   * matters: the image background and the opacity are applied before the
+   * window is shown, because a CSS change after mapping is visible as a
+   * flicker. */
+  time_out_lock_screen_set_language (time_out->lock_screen,
+                                     time_out->break_window_language);
+  time_out_lock_screen_set_message_font (time_out->lock_screen,
+                                         time_out->message_font);
+  time_out_lock_screen_set_window_position (time_out->lock_screen,
+                                            time_out->break_window_x,
+                                            time_out->break_window_y);
+  time_out_lock_screen_set_countdown_visible (time_out->lock_screen,
+                                              !time_out->hide_break_countdown);
+
+  /* A fresh message for every preview. Repeating a preview is a way of
+   * flipping through the messages, which is how you check that a long poem and
+   * a short line both fit. */
+  time_out_pick_break_message (time_out);
+
+  /* Escape hatches appear in the preview exactly where a real break would
+   * show them, so their presence can be judged too. They are made insensitive
+   * by show_preview(), which is what keeps a click from postponing the next
+   * real break. */
+  time_out_lock_screen_set_allow_cancel (time_out->lock_screen,
+                                         time_out->allow_cancel &&
+                                         !time_out->strict_mode);
+  time_out_lock_screen_set_allow_postpone (time_out->lock_screen,
+                                           time_out->allow_postpone &&
+                                           !time_out->strict_mode);
+  time_out_lock_screen_set_allow_lock (time_out->lock_screen,
+                                       !time_out->strict_mode);
+  time_out_lock_screen_show_resume (time_out->lock_screen, FALSE);
+
+  /* Image mode: show one of the configured pictures as the background. Only
+   * the first one - the preview exists to judge the window, not to wait for
+   * the rotation interval. */
+  if (time_out->break_action == BREAK_ACTION_IMAGE)
+    {
+      GPtrArray *images = chronoguard_images_collect (time_out->break_image_path,
+                                                     time_out->break_image_dir,
+                                                     time_out->break_image_list);
+
+      if (images != NULL && images->len > 0)
+        time_out_lock_screen_set_background_image (
+            time_out->lock_screen, g_ptr_array_index (images, 0));
+
+      if (images != NULL)
+        g_ptr_array_unref (images);
+    }
+
+  /* No fade-in for a preview: a window that starts invisible and fades in
+   * over a configured duration makes the position and size impossible to
+   * judge for the first seconds. */
+  time_out_lock_screen_set_opacity (time_out->lock_screen, 1.0);
+
+  if (!time_out_lock_screen_show_preview (time_out->lock_screen,
+                                          time_out->lock_countdown_seconds))
+    {
+      /* A real break owns the screen right now; the preview would have to
+       * fight it for the window and the grab. Tell the user rather than
+       * silently doing nothing. */
+      CG_DEBUG ("preview refused: a break is already on screen");
+    }
+}
+
+
+
 static void
 time_out_start_lock_countdown (TimeOutPlugin *time_out)
 {
@@ -4561,36 +5393,7 @@ time_out_start_lock_countdown (TimeOutPlugin *time_out)
   /* Hide the resume button initially */
   time_out_lock_screen_show_resume (time_out->lock_screen, FALSE);
 
-  /* Show a randomly chosen break message (or clear any previous one).
-   *
-   * A user-defined message wins when the enabled groups contain anything: the
-   * user took the trouble to write those, so showing a built-in line instead
-   * would be ignoring their work. The built-in table stays as the fallback so
-   * a fresh install still shows something useful. */
-  if (time_out->random_messages)
-    {
-      gchar *custom = NULL;
-
-      if (time_out->message_groups != NULL &&
-          chronoguard_messages_any_enabled (time_out->message_groups))
-        custom = chronoguard_messages_pick_random (time_out->message_groups);
-
-      if (custom != NULL)
-        {
-          time_out_lock_screen_set_message_text (time_out->lock_screen, custom);
-          g_free (custom);
-        }
-      else
-        {
-          gint index = (gint) g_random_int_range (0, BREAK_MESSAGE_COUNT);
-          time_out_lock_screen_set_message_index (time_out->lock_screen, index);
-        }
-    }
-  else
-    {
-      time_out_lock_screen_set_message_text (time_out->lock_screen, NULL);
-      time_out_lock_screen_set_message_index (time_out->lock_screen, -1);
-    }
+  time_out_pick_break_message (time_out);
 
   /* The countdown text can be hidden for breaks where looking at the screen
    * is exactly what the user is trying to avoid. The window still closes by

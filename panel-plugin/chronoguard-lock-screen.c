@@ -46,6 +46,7 @@ static void     time_out_lock_screen_apply_image_css (GtkWidget            *wind
 static void     time_out_lock_screen_set_image_content_style (TimeOutLockScreen *lock_screen,
                                                               gboolean           enable);
 static void     time_out_lock_screen_apply_language (TimeOutLockScreen      *lock_screen);
+static void     time_out_lock_screen_apply_message_style (TimeOutLockScreen  *lock_screen);
 static void     time_out_lock_screen_apply_message (TimeOutLockScreen      *lock_screen);
 static const gchar *time_out_lock_screen_tr        (TimeOutLockScreen      *lock_screen,
                                                     const gchar            *en,
@@ -94,6 +95,9 @@ struct _TimeOutLockScreen
   GtkWidget      *message_label;  /* random break message */
   gchar          *message_text;   /* stored so it can be re-applied after show */
   gint            message_index;  /* index into break_message_table, -1 = none */
+  gchar          *message_font;   /* Pango font description, NULL = built-in style */
+  gint            window_x;       /* absolute break-window position, <0 = center */
+  gint            window_y;
   GtkWidget      *postpone_button;
   GtkWidget      *lock_button;
   GtkWidget      *resume_button;
@@ -104,6 +108,14 @@ struct _TimeOutLockScreen
   /* Seat */
   GdkSeat        *seat;
   guint           seat_grabbed : 1;  /* whether this object holds the keyboard grab */
+
+  /* Preview mode. The settings dialog can show the break window exactly as it
+   * will appear - position, size, font, message - without starting a break.
+   * A preview holds no grab and runs no countdown, so it must be told apart
+   * from a real break everywhere that matters. */
+  guint           preview : 1;
+  guint           preview_timeout_id;
+  guint           preview_click_handler;  /* id of the click-to-dismiss handler */
 
   /* Fade out */
   TimeOutFadeout *fadeout;
@@ -172,13 +184,10 @@ time_out_lock_screen_class_init (TimeOutLockScreenClass *klass)
 static void
 time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
 {
-  GdkPixbuf       *pixbuf;
   GtkWidget       *vbox;
   GtkWidget       *button_box;
   GtkWidget       *spacer;
   GtkCssProvider  *provider;
-  cairo_surface_t *surface;
-  gint             scale_factor, size;
 
   lock_screen->display_seconds = TRUE;
   lock_screen->allow_postpone = TRUE;
@@ -192,8 +201,14 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   lock_screen->seat = NULL;
   lock_screen->seat_grabbed = FALSE;
   lock_screen->fadeout = NULL;
+  lock_screen->preview = FALSE;
+  lock_screen->preview_timeout_id = 0;
+  lock_screen->preview_click_handler = 0;
   lock_screen->message_text = NULL;
   lock_screen->message_index = -1;
+  lock_screen->message_font = NULL;
+  lock_screen->window_x = -1;
+  lock_screen->window_y = -1;
 
   /* Create information window. The width is fixed for a stable reading
    * rhythm; the height is measured from the content in place_window() (icon,
@@ -230,22 +245,16 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
   g_object_unref (provider);
 
-  /* Create image */
-  scale_factor = gtk_widget_get_scale_factor (GTK_WIDGET (lock_screen->window));
-  size = 128 * scale_factor;
-  pixbuf = gdk_pixbuf_new_from_file_at_size (DATADIR "/icons/hicolor/scalable/apps/chronoguard.svg", size, size, NULL);
+  /* The break window no longer draws the ChronoGuard alarm icon. The image
+   * widget is kept as an empty placeholder because image mode still hides it
+   * to let the full-screen background show through; removing the widget would
+   * leave those hide/show calls pointing at nothing. It is never shown, so no
+   * icon takes up space in the ordinary small break window. */
   lock_screen->image = gtk_image_new ();
-  if (G_LIKELY (pixbuf != NULL))
-    {
-      surface = gdk_cairo_surface_create_from_pixbuf (pixbuf, scale_factor, NULL);
-      gtk_image_set_from_surface (GTK_IMAGE (lock_screen->image), surface);
-      g_object_unref (G_OBJECT (pixbuf));
-      cairo_surface_destroy (surface);
-    }
   gtk_widget_set_halign (lock_screen->image, GTK_ALIGN_CENTER);
   gtk_widget_set_valign (lock_screen->image, GTK_ALIGN_CENTER);
+  gtk_widget_set_no_show_all (lock_screen->image, TRUE);
   gtk_container_add (GTK_CONTAINER (vbox), lock_screen->image);
-  gtk_widget_show (lock_screen->image);
 
   /* Create widget for displaying the remaining time */
   lock_screen->time_label = gtk_label_new (NULL);
@@ -258,13 +267,7 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   gtk_label_set_line_wrap (GTK_LABEL (lock_screen->message_label), TRUE);
   gtk_label_set_justify (GTK_LABEL (lock_screen->message_label), GTK_JUSTIFY_CENTER);
   gtk_widget_set_halign (lock_screen->message_label, GTK_ALIGN_CENTER);
-  {
-    PangoAttrList *attrs = pango_attr_list_new ();
-    pango_attr_list_insert (attrs, pango_attr_weight_new (PANGO_WEIGHT_BOLD));
-    pango_attr_list_insert (attrs, pango_attr_size_new (12 * PANGO_SCALE));
-    gtk_label_set_attributes (GTK_LABEL (lock_screen->message_label), attrs);
-    pango_attr_list_unref (attrs);
-  }
+  time_out_lock_screen_apply_message_style (lock_screen);
   gtk_box_pack_start (GTK_BOX (vbox), lock_screen->message_label, FALSE, FALSE, 6);
 
   /* Create a progress bar to visually display the remaining tme */
@@ -336,6 +339,10 @@ time_out_lock_screen_finalize (GObject *object)
 {
   TimeOutLockScreen *lock_screen = TIME_OUT_LOCK_SCREEN (object);
 
+  /* Drop a running preview's timeout and click handler before the window goes
+   * away, otherwise the timeout would fire on a destroyed widget. */
+  time_out_lock_screen_stop_preview (lock_screen);
+
   /* Destroy fadeout if necessary */
   if (lock_screen->fadeout)
     time_out_fadeout_destroy (lock_screen->fadeout);
@@ -346,8 +353,9 @@ time_out_lock_screen_finalize (GObject *object)
   if (lock_screen->image_content_provider != NULL)
     g_object_unref (lock_screen->image_content_provider);
 
-  /* Free stored message and image CSS */
+  /* Free stored message, font and image CSS */
   g_free (lock_screen->message_text);
+  g_free (lock_screen->message_font);
   g_free (lock_screen->image_css);
 
   /* Release keyboard only if we hold the grab */
@@ -537,6 +545,14 @@ time_out_lock_screen_set_language (TimeOutLockScreen *lock_screen,
  * into a full-screen bar, and the cap also keeps the layout sane on a small
  * monitor.
  *
+ * Height must be measured *at the chosen width*, not taken from the plain
+ * minimum requisition. The message label wraps, so the box is height-for-width:
+ * measured at its narrowest width it wants more height than it does once it is
+ * as wide as the window really is. Asking for the minimum height therefore
+ * over-sized the window, and the expanding spacer above the button row quietly
+ * swallowed the difference -- that was the large blank band between the
+ * progress bar and the buttons.
+ *
  * Called both before centering and again after the message label is
  * (re)applied on show, so late text is never clipped. */
 static void
@@ -546,10 +562,17 @@ time_out_lock_screen_fit_height (TimeOutLockScreen *lock_screen)
   const gint    max_width = 720;
   gint          width;
   gint          height;
+  gint          min_height;
+  gint          natural_height;
   GtkRequisition minimum;
   GtkRequisition natural;
 
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  /* Drop the minimum width pinned by a previous call, otherwise it would keep
+   * reporting the old width and a long message could never shrink back after
+   * the user switches to a short one. */
+  gtk_widget_set_size_request (lock_screen->content_box, -1, -1);
 
   gtk_widget_get_preferred_size (lock_screen->content_box, &minimum, &natural);
 
@@ -557,8 +580,27 @@ time_out_lock_screen_fit_height (TimeOutLockScreen *lock_screen)
    * not go below the original size or above the cap. */
   width = CLAMP (natural.width, min_width, max_width);
 
+  /* Pin the box's minimum width to the width we chose.
+   *
+   * Without this the box still advertises a narrower minimum (the message
+   * label can wrap down to ~287px), and GTK then reserves the height that the
+   * box would need *at that narrower width* -- four lines of message instead
+   * of two. A GtkWindow will not shrink below its child's minimum request, so
+   * the window came out ~66px taller than its content and the expanding spacer
+   * above the button row swallowed the surplus: the big blank band between the
+   * progress bar and the buttons. Pinning the minimum width makes the minimum
+   * and natural heights agree at the real width. */
+  gtk_widget_set_size_request (lock_screen->content_box, width, -1);
+
+  /* Re-measure the height at the width we are actually going to use. The
+   * natural height keeps a long message from being clipped; the minimum is a
+   * floor in case the row of buttons is the tallest thing in the box. */
+  gtk_widget_get_preferred_height_for_width (lock_screen->content_box, width,
+                                             &min_height, &natural_height);
+  height = MAX (natural_height, min_height);
+
   /* gtk_window_resize() asserts on a non-positive height, so clamp. */
-  height = MAX (minimum.height, 1);
+  height = MAX (height, 1);
 
   gtk_window_set_default_size (GTK_WINDOW (lock_screen->window), width, height);
   gtk_window_resize (GTK_WINDOW (lock_screen->window), width, height);
@@ -584,14 +626,25 @@ time_out_lock_screen_place_window (TimeOutLockScreen *lock_screen)
   if (lock_screen->image_windows != NULL)
     g_ptr_array_set_size (lock_screen->image_windows, 0);
 
-  if (!lock_screen->image_fullscreen)
+  /* A preview is always the small window, even when the configured action is
+   * image mode. Full-screen images have no position and no size to judge, and
+   * a preview that covered the whole screen would hide the settings dialog the
+   * user is adjusting. The background image stays applied, so the preview
+   * still shows which picture will be used. */
+  if (!lock_screen->image_fullscreen || lock_screen->preview)
     {
       /* Restore the normal small-window layout (a previous break may have
-       * been full-screen in image mode), then center it. */
+       * been full-screen in image mode). Unless the user picked an absolute
+       * position, center it on the active monitor as before. */
       gtk_widget_set_halign (lock_screen->content_box, GTK_ALIGN_FILL);
       gtk_widget_set_valign (lock_screen->content_box, GTK_ALIGN_FILL);
       time_out_lock_screen_fit_height (lock_screen);
-      xfce_gtk_window_center_on_active_screen (GTK_WINDOW (lock_screen->window));
+      if (lock_screen->window_x >= 0 && lock_screen->window_y >= 0)
+        gtk_window_move (GTK_WINDOW (lock_screen->window),
+                         lock_screen->window_x, lock_screen->window_y);
+      else
+        xfce_gtk_window_center_on_active_screen (
+            GTK_WINDOW (lock_screen->window));
       return;
     }
 
@@ -762,6 +815,13 @@ time_out_lock_screen_hide (TimeOutLockScreen *lock_screen)
 {
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
 
+  /* Close a preview if one is running. Its buttons were left sensitive on
+   * purpose (see show_preview); a real break resets them from scratch in
+   * time_out_start_lock_countdown(), so nothing has to be undone here beyond
+   * dropping the timeout and the click handler. */
+  if (lock_screen->preview)
+    time_out_lock_screen_stop_preview (lock_screen);
+
   /* Destroy fadeout */
   g_clear_pointer (&lock_screen->fadeout, time_out_fadeout_destroy);
 
@@ -784,6 +844,177 @@ time_out_lock_screen_hide (TimeOutLockScreen *lock_screen)
 
   /* Hide information window */
   gtk_widget_hide (lock_screen->window);
+}
+
+
+
+/* ------------------------------------------------------------------------- *
+ * Preview mode
+ *
+ * The settings dialog needs to answer "what will this look like?" for the
+ * break window position, its size, the message font and the message itself.
+ * Reading numbers out of spin buttons cannot answer that, so a preview shows
+ * the real window with the settings as they are right now.
+ *
+ * A preview reuses the same TimeOutLockScreen object and the same widgets as a
+ * real break: the point is that what you see is what you get, and a second
+ * hand-built window would drift from the real one the first time either
+ * changes. What it does NOT do is start a break - no countdown, no keyboard
+ * grab (a preview that swallows all input would trap the user in the settings
+ * dialog), no screensaver, no command, no fade-in.
+ * ------------------------------------------------------------------------- */
+
+#define TIME_OUT_PREVIEW_SECONDS 5
+
+static void
+time_out_lock_screen_preview_dismiss (TimeOutLockScreen *lock_screen)
+{
+  time_out_lock_screen_stop_preview (lock_screen);
+  gtk_widget_hide (lock_screen->window);
+}
+
+static gboolean
+time_out_lock_screen_preview_timeout (gpointer data)
+{
+  TimeOutLockScreen *lock_screen = TIME_OUT_LOCK_SCREEN (data);
+
+  lock_screen->preview_timeout_id = 0;
+  time_out_lock_screen_preview_dismiss (lock_screen);
+
+  /* Returning FALSE removes the source; the id is already cleared above so
+   * stop_preview() does not try to remove it a second time. */
+  return G_SOURCE_REMOVE;
+}
+
+/* Any click (or key press) on the preview window closes it: a preview that
+ * insists on its full five seconds is an annoyance, not a feature.
+ *
+ * The event is stopped here rather than allowed to propagate. It arrives at the
+ * toplevel before it reaches a button, so stopping it is what keeps a click on
+ * "Postpone" from postponing the *next* real break - and it means the buttons
+ * can stay sensitive, so the preview shows them exactly as a break would
+ * instead of as a row of greyed-out placeholders. */
+static gboolean
+time_out_lock_screen_preview_clicked (GtkWidget *widget,
+                                      GdkEvent  *event,
+                                      gpointer   data)
+{
+  TimeOutLockScreen *lock_screen = TIME_OUT_LOCK_SCREEN (data);
+
+  time_out_lock_screen_preview_dismiss (lock_screen);
+  return GDK_EVENT_STOP;
+}
+
+
+gboolean
+time_out_lock_screen_preview_active (TimeOutLockScreen *lock_screen)
+{
+  g_return_val_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen), FALSE);
+  return lock_screen->preview;
+}
+
+
+
+void
+time_out_lock_screen_stop_preview (TimeOutLockScreen *lock_screen)
+{
+  g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  if (lock_screen->preview_timeout_id != 0)
+    {
+      g_source_remove (lock_screen->preview_timeout_id);
+      lock_screen->preview_timeout_id = 0;
+    }
+
+  if (lock_screen->preview_click_handler != 0)
+    {
+      g_signal_handler_disconnect (lock_screen->window,
+                                   lock_screen->preview_click_handler);
+      lock_screen->preview_click_handler = 0;
+    }
+
+  lock_screen->preview = FALSE;
+}
+
+
+
+gboolean
+time_out_lock_screen_show_preview (TimeOutLockScreen *lock_screen,
+                                   gint               max_sec)
+{
+  g_return_val_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen), FALSE);
+
+  /* A real break owns the window and the whole screen; previewing on top of
+   * it would be confusing and would have to fight it for the grab. */
+  if (gtk_widget_get_visible (lock_screen->window) && !lock_screen->preview)
+    return FALSE;
+
+  /* Re-running a preview while one is up is a no-op refresh rather than an
+   * error: the settings dialog may want to re-preview after every change. If
+   * it is already showing, just restart the dismissal timer. */
+  if (lock_screen->preview)
+    {
+      if (lock_screen->preview_timeout_id != 0)
+        g_source_remove (lock_screen->preview_timeout_id);
+      lock_screen->preview_timeout_id = 0;
+    }
+
+  lock_screen->preview = TRUE;
+  lock_screen->max_seconds = max_sec;
+
+  /* Progress bar reflects the configured break length, so the size of the
+   * window is previewed together with everything else. */
+  gtk_progress_bar_set_fraction (GTK_PROGRESS_BAR (lock_screen->progress), 1.0);
+
+  /* Place it with the configured position, then size it from the content.
+   * This is the same pair of calls a real break makes, so the geometry the
+   * user judges is the geometry they will get. */
+  time_out_lock_screen_place_window (lock_screen);
+
+  /* A preview never needs the escape hatches to work: they exist to leave a
+   * break, and there is no break to leave. They stay *sensitive* so the
+   * preview shows them the way a break would - a greyed-out row would make the
+   * preview lie about the one thing it is for. The click handler below stops
+   * the press before it reaches them, so nothing can be postponed or
+   * cancelled. */
+  gtk_widget_set_sensitive (lock_screen->postpone_button, TRUE);
+  gtk_widget_set_sensitive (lock_screen->lock_button, TRUE);
+  gtk_widget_set_sensitive (lock_screen->cancel_button, TRUE);
+
+  gtk_widget_show_now (lock_screen->window);
+
+  /* Re-apply the message after the window is mapped, exactly like show():
+   * setting label text before mapping can be lost during realization, and the
+   * message is one of the things being previewed. */
+  if (lock_screen->message_text != NULL)
+    {
+      gtk_label_set_text (GTK_LABEL (lock_screen->message_label),
+                          lock_screen->message_text);
+      gtk_widget_show (lock_screen->message_label);
+    }
+  else
+    {
+      gtk_label_set_text (GTK_LABEL (lock_screen->message_label), "");
+      gtk_widget_hide (lock_screen->message_label);
+    }
+
+  /* The label may only have got its text now, so the height measured in
+   * place_window() can be short. Re-measure with the text in place. A preview
+   * is always the small window (see place_window), so it is measured too even
+   * when the configured action is image mode. */
+  if (!lock_screen->image_fullscreen || lock_screen->preview)
+    time_out_lock_screen_fit_height (lock_screen);
+
+  /* Click or key press anywhere on the preview dismisses it. */
+  lock_screen->preview_click_handler = g_signal_connect (
+      lock_screen->window, "button-press-event",
+      G_CALLBACK (time_out_lock_screen_preview_clicked), lock_screen);
+
+  lock_screen->preview_timeout_id = g_timeout_add_seconds (
+      TIME_OUT_PREVIEW_SECONDS,
+      time_out_lock_screen_preview_timeout, lock_screen);
+
+  return TRUE;
 }
 
 
@@ -901,6 +1132,82 @@ static const struct { const gchar *en; const gchar *zh; } break_message_table[] 
 };
 
 
+
+/* Apply the configured font to the message label. A Pango font description
+ * carries family, style and size together, so one string covers both the
+ * "font" and "size" settings. NULL keeps the original bold 12pt look. */
+static void
+time_out_lock_screen_apply_message_style (TimeOutLockScreen *lock_screen)
+{
+  PangoAttrList *attrs;
+
+  if (lock_screen->message_label == NULL)
+    return;
+
+  attrs = pango_attr_list_new ();
+
+  if (lock_screen->message_font != NULL && *lock_screen->message_font != '\0')
+    {
+      PangoFontDescription *desc =
+          pango_font_description_from_string (lock_screen->message_font);
+
+      pango_attr_list_insert (attrs, pango_attr_font_desc_new (desc));
+      pango_font_description_free (desc);
+    }
+  else
+    {
+      pango_attr_list_insert (attrs, pango_attr_weight_new (PANGO_WEIGHT_BOLD));
+      pango_attr_list_insert (attrs, pango_attr_size_new (12 * PANGO_SCALE));
+    }
+
+  gtk_label_set_attributes (GTK_LABEL (lock_screen->message_label), attrs);
+  pango_attr_list_unref (attrs);
+}
+
+void
+time_out_lock_screen_set_message_font (TimeOutLockScreen *lock_screen,
+                                       const gchar       *font_name)
+{
+  g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  if (g_strcmp0 (lock_screen->message_font, font_name) == 0)
+    return;
+
+  g_free (lock_screen->message_font);
+  lock_screen->message_font = (font_name != NULL && *font_name != '\0')
+                                ? g_strdup (font_name)
+                                : NULL;
+
+  time_out_lock_screen_apply_message_style (lock_screen);
+  if (gtk_widget_get_realized (lock_screen->window))
+    time_out_lock_screen_fit_height (lock_screen);
+}
+
+void
+time_out_lock_screen_set_window_position (TimeOutLockScreen *lock_screen,
+                                          gint               x,
+                                          gint               y)
+{
+  g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  if (lock_screen->window_x == x && lock_screen->window_y == y)
+    return;
+
+  lock_screen->window_x = x;
+  lock_screen->window_y = y;
+
+  /* If a break is already on screen, move it at once. The common path applies
+   * the position before show(), so this is only for live configuration. */
+  if (gtk_widget_get_visible (lock_screen->window) &&
+      !lock_screen->image_fullscreen)
+    {
+      if (x >= 0 && y >= 0)
+        gtk_window_move (GTK_WINDOW (lock_screen->window), x, y);
+      else
+        xfce_gtk_window_center_on_active_screen (
+            GTK_WINDOW (lock_screen->window));
+    }
+}
 
 static void
 time_out_lock_screen_apply_message (TimeOutLockScreen *lock_screen)

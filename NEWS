@@ -1,3 +1,103 @@
+2.2.0 (2026-12-15)
+=====
+Messages can be grouped, the break window can show a rotation of pictures, and
+the settings dialog is five tabs that each answer one question.
+
+Break messages are no longer a single list. A message group has a name, a list
+of texts and an enabled switch; every enabled group takes part in one random
+draw, so "quotes" and "poems" stay apart in the dialog while both appear during
+a break. Groups are edited in their own window - name, texts, add, remove,
+import - because a list of multi-line poems does not fit next to a checkbox.
+Each text is stored as its own rc key (text0=, text1=) rather than a delimited
+blob: a message may legitimately contain commas, semicolons and newlines, and
+escaping those into one field is where "my text got cut in half" comes from.
+Switching groups now also repoints the name entry and the enabled switch; before
+that, editing after a switch silently edited the previously selected group.
+
+The built-in messages became an opt-in source rather than something custom
+groups silently overrode. It used to be "your own messages replace the
+defaults"; now the two are weighted by count and mixed, which is what "use only
+the defaults" and "use only mine" both need. Ticking nothing falls back to the
+defaults so a break is never silent.
+
+A message may be a poem, so importing a file has to know where one message ends.
+A line containing only "---" (or "===") is an explicit separator: the text
+between two separators is ONE message, newlines included. With no separator the
+historical one-line-one-message behaviour applies, so existing quote files keep
+working.
+
+Pictures can come from a folder, a list of extra files, or the single file that
+was the only option before; the three are merged, de-duplicated and sorted, and
+the window switches to the next one every N seconds. Scanning a folder is what
+makes "drop new pictures in and they show up" work without editing anything.
+The extension list decides what is an image rather than decoding every file.
+
+The extra-file list had no visible border and read as empty space, which is how
+"there is nothing to configure here" happens. It now has a shadowed frame, a
+dim placeholder line and an Add... button that picks files and appends their
+paths, skipping those already listed.
+
+The message font and the break window position are settable: one Pango
+description covers family, style and size, and two pixel offsets replace the
+fixed centering (-1 keeps the old behaviour). The window's width now follows its
+content between 360 and 720px, so a whole sentence shows on fewer lines instead
+of becoming a tall narrow column.
+
+"No alarm icon" is literal: the break window no longer draws the ChronoGuard
+logo. The image widget stays as an empty placeholder because image mode still
+hides it to let the full-screen background through.
+
+The plugin was being removed from the panel with "unexpectedly left the panel".
+The cause was an invalid free, not an X or environment problem:
+chronoguard_messages_group_free() ended in g_free(group) and was being called on
+elements from g_array_index(), which point into the array's own block. glibc
+aborts on that with "free(): invalid pointer". The destructor is now split into
+_group_clear() (contents only, safe for an array element) and _group_free()
+(the heap struct, only for pointers from _group_new()). Reproduced the abort
+first, then confirmed the fix with three panel restarts and zero crashes.
+
+Two labels in the Break action tab were drawn on top of each other: the grid
+gave "Image folder" and "Video file" the same cell, and GTK does not complain
+about that, it just draws both. The whole grid is now numbered contiguously.
+
+Miscellaneous had grown to three unrelated groups, so it is now two tabs:
+"Break action" (what a break shows or runs, plus fade-in) and "Break content"
+(messages and busy-screen detection). The line between them is "what the break
+does" versus "what the window says and when it should stay out of the way".
+
+The break window can be previewed from the settings dialog. A "Preview" button
+next to the break action shows the real window with the current position, size,
+font and message, so a 300/200 offset and an 18pt font can be judged by looking
+instead of by arithmetic. It is deliberately a preview and not a break: no
+countdown runs, the keyboard is not grabbed (a preview that swallowed all input
+would trap the user in the dialog), no screensaver, video or command is
+touched, and there is no fade-in, since a window that starts invisible cannot
+be judged for position. It closes itself after five seconds or on any click.
+The escape-hatch buttons stay sensitive so the preview shows them as a break
+would, but the click handler stops the press before it reaches them - a click
+on "Postpone" closes the preview and cannot postpone the next real break.
+
+The message choice moved into its own function so the preview and a real break
+share it: a preview showing a hard-coded placeholder would not answer "does my
+font fit my poems", which is the question it exists for.
+
+The preview immediately found a real layout bug. The break window was ~66px
+taller than its content, and the surplus sat as a blank band between the message
+and the buttons. The height was taken from the widget's minimum requisition,
+which is measured at the widget's *narrowest* width: the message label wraps, so
+at 263px it wants four lines (132px) while at the real width of 360px it wants
+two (66px). A window cannot shrink below its child's minimum request, and the
+expanding spacer above the button row quietly absorbed the difference - its
+original justification, a fixed 320px window height, no longer applied. The
+window now measures its height at the width it is actually going to use and pins
+the box's minimum width to match, so a one-line message gives 360x179, a two-line
+poem 360x212, and a long paragraph widens to 720x245 with three lines. Both the
+real window and the preview are fixed.
+
+No rc key was removed or renamed. message-group-* is a new namespace, so an
+existing configuration reads the same.
+
+
 2.1.1 (2026-12-13)
 =====
 The idle threshold is no longer bypassed by the screensaver, and the break

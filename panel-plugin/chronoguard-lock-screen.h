@@ -66,6 +66,17 @@ void               time_out_lock_screen_set_message_index   (TimeOutLockScreen *
  * not have to know which source it used. */
 void               time_out_lock_screen_set_message_text    (TimeOutLockScreen *lock_screen,
                                                              const gchar       *text);
+/* Font (family, style and size in Pango form, e.g. "Sans Bold 16") used for
+ * the break message. NULL restores the built-in bold 12pt style. Works for
+ * both built-in and user-supplied messages, including multi-line ones. */
+void               time_out_lock_screen_set_message_font    (TimeOutLockScreen *lock_screen,
+                                                             const gchar       *font_name);
+/* Place the small break window at an absolute top-left corner, in pixels,
+ * relative to the screen origin. Both values < 0 restore centering on the
+ * active monitor. Ignored in full-screen image mode. */
+void               time_out_lock_screen_set_window_position (TimeOutLockScreen *lock_screen,
+                                                             gint               x,
+                                                             gint               y);
 /* Hide or show the countdown text. The window stays, the numbers go: useful
  * when the point of the break is to look away from the screen. */
 void               time_out_lock_screen_set_countdown_visible (TimeOutLockScreen *lock_screen,
@@ -79,6 +90,20 @@ void               time_out_lock_screen_set_background_image (TimeOutLockScreen 
 void               time_out_lock_screen_clear_background    (TimeOutLockScreen *lock_screen);
 void               time_out_lock_screen_grab                (TimeOutLockScreen *lock_screen);
 void               time_out_lock_screen_ungrab              (TimeOutLockScreen *lock_screen);
+
+/* Show the break window with the current position, size, font and message
+ * settings, without starting a break: no countdown, no keyboard grab, no
+ * screen saver round trip, and the buttons are insensitive so a stray click
+ * cannot cancel or postpone anything. Returns FALSE when a real break is
+ * already on screen (preview would fight it) or the window cannot be shown.
+ *
+ * The preview closes itself after a few seconds, and any click on it closes it
+ * at once. Both happen through time_out_lock_screen_stop_preview(), which is
+ * safe to call when no preview is running. */
+gboolean           time_out_lock_screen_show_preview        (TimeOutLockScreen *lock_screen,
+                                                             gint               max_sec);
+gboolean           time_out_lock_screen_preview_active      (TimeOutLockScreen *lock_screen);
+void               time_out_lock_screen_stop_preview        (TimeOutLockScreen *lock_screen);
 
 G_END_DECLS
 
