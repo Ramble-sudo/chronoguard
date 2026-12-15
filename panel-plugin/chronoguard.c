@@ -67,15 +67,24 @@
 #define DEFAULT_RANDOM_MESSAGES            TRUE  /* show a random break message */
 #define DEFAULT_USE_DEFAULT_MESSAGES       TRUE  /* built-in messages take part in the random draw */
 #define DEFAULT_HIDE_BREAK_COUNTDOWN       FALSE /* hide the countdown text in the break window */
-/* NULL keeps the built-in bold 12pt message style; 0/0 centers the break
- * window (the offset is measured from the screen centre, so 0 is "no shift"). */
+/* NULL keeps the built-in bold 12pt message style; 0/0 centres the break
+ * window. The position is stored as a percentage of the screen, measured from
+ * the screen centre, so 0 means "no shift" and the unit does not depend on the
+ * monitor resolution. */
 #define DEFAULT_MESSAGE_FONT               NULL
 #define DEFAULT_BREAK_WINDOW_X             0
 #define DEFAULT_BREAK_WINDOW_Y             0
+/* Position is a percentage of half a screen: -100 puts the window centre on the
+ * left edge, +100 on the right edge, and +-50 are the centres of the halves.
+ * The spin buttons refuse anything outside that, and the value read from the rc
+ * file is clamped as well, so a hand edit cannot strand the window off-screen. */
+#define BREAK_WINDOW_POS_MIN             (-100)
+#define BREAK_WINDOW_POS_MAX               100
 /* Nominal break-window size, used only to convert a position stored by 2.2.0
  * (an absolute top-left corner) into the centre offset used from 2.2.1 on. The
  * exact size is not needed: the conversion just has to land close enough that
- * a corner the user picked still reads as that corner. */
+ * a corner the user picked still reads as that corner. Still used by the
+ * 2.2.0-to-percentage path, which goes corner -> offset -> percent in one go. */
 #define CORNER_PROBE_W                     360
 #define CORNER_PROBE_H                     220
 #define DEFAULT_IMAGE_ROTATE_SECONDS       5     /* seconds between image switches, 0 = off */
@@ -209,8 +218,11 @@ struct _TimeOutPlugin
   guint              use_default_messages : 1; /* built-in messages take part in the draw */
   GArray            *message_groups;           /* ChronoGuardMessageGroup, user-defined */
   gchar             *message_font;             /* Pango font description for break messages */
-  gint               break_window_x;           /* absolute break-window position, <0 = center */
-  gint               break_window_y;
+  gint               break_window_x;           /* break-window position, percent of half
+                                                * a screen from the screen centre;
+                                                * -50 = middle of the left half */
+  gint               break_window_y;           /* same, but +Y = up, +50 = middle of the
+                                                * top half */
   guint              hide_break_countdown : 1; /* hide the countdown text in the break window */
   guint              persist_state : 1;       /* persist countdown state across restarts */
   guint              allow_cancel : 1;        /* allow cancelling the current break */
@@ -2127,10 +2139,14 @@ time_out_build_message_frame (GtkWidget       *page,
     gtk_container_add (GTK_CONTAINER (pos_box), label);
     gtk_widget_show (label);
 
-    /* Offset from the centre, so negative values are meaningful: they put the
-     * window left of / above the centre. The old range stopped at -1, which
-     * made only "centre or below-right" reachable. */
-    spin = gtk_spin_button_new_with_range (-8192, 8192, 1);
+    /* Percentages rather than pixels: a percentage reads the same on every
+     * monitor, so "50" means the middle of the right half whether the screen
+     * is 1920 or 3840 wide. Step 5 keeps the arrows usable (20 presses from
+     * edge to edge) while the field accepts any whole number typed into it,
+     * so an exact 33 is one keystroke away. */
+    spin = gtk_spin_button_new_with_range (BREAK_WINDOW_POS_MIN,
+                                           BREAK_WINDOW_POS_MAX, 5);
+    gtk_spin_button_set_digits (GTK_SPIN_BUTTON (spin), 0);
     gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->break_window_x);
     g_object_set_data (G_OBJECT (spin), "position-axis", GINT_TO_POINTER (0));
     g_signal_connect (spin, "value-changed",
@@ -2138,11 +2154,17 @@ time_out_build_message_frame (GtkWidget       *page,
     gtk_container_add (GTK_CONTAINER (pos_box), spin);
     gtk_widget_show (spin);
 
+    label = gtk_label_new ("%");
+    gtk_container_add (GTK_CONTAINER (pos_box), label);
+    gtk_widget_show (label);
+
     label = gtk_label_new (_("Y:"));
     gtk_container_add (GTK_CONTAINER (pos_box), label);
     gtk_widget_show (label);
 
-    spin = gtk_spin_button_new_with_range (-8192, 8192, 1);
+    spin = gtk_spin_button_new_with_range (BREAK_WINDOW_POS_MIN,
+                                           BREAK_WINDOW_POS_MAX, 5);
+    gtk_spin_button_set_digits (GTK_SPIN_BUTTON (spin), 0);
     gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->break_window_y);
     g_object_set_data (G_OBJECT (spin), "position-axis", GINT_TO_POINTER (1));
     g_signal_connect (spin, "value-changed",
@@ -2150,14 +2172,21 @@ time_out_build_message_frame (GtkWidget       *page,
     gtk_container_add (GTK_CONTAINER (pos_box), spin);
     gtk_widget_show (spin);
 
+    label = gtk_label_new ("%");
+    gtk_container_add (GTK_CONTAINER (pos_box), label);
+    gtk_widget_show (label);
+
     gtk_grid_attach (GTK_GRID (grid), pos_box, 1, 4, 1, 1);
     gtk_widget_show (pos_box);
   }
 
   label = gtk_label_new (
-      _("Offset in pixels from the screen centre to the window centre. "
-        "0,0 is dead centre; X grows right, Y grows down, so negative Y "
-        "means above the centre. The window never leaves the screen."));
+      _("Position as a percentage of the screen, measured from its centre to "
+        "the centre of the window. X: -100 is the left edge, 0 the middle, "
+        "+100 the right edge, so +50 is the middle of the right half. "
+        "Y counts upwards: +100 is the top edge, +50 the middle of the top "
+        "half, -50 the middle of the bottom half. The window never leaves "
+        "the screen."));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
   gtk_grid_attach (GTK_GRID (grid), label, 1, 5, 1, 1);
@@ -4322,6 +4351,43 @@ time_out_display_icon_toggled (GtkToggleButton *toggle_button,
 
 
 
+/* Convert a pixel offset from the screen centre (how 2.2.0 and 2.2.1 stored
+ * the position) into the percentage used since 2.2.2, so an upgraded
+ * configuration keeps the window roughly where it was.
+ *
+ * One percent is half a screen divided by 100 - that is, screen / 200 pixels -
+ * so the inverse is a plain division. Rounded to the nearest percent and
+ * clamped, because a pixel value can describe a position the percentage scale
+ * cannot reach (a large offset near a small screen).
+ *
+ * The window size does not appear: the percentage describes where the window's
+ * centre goes, and the window's own size only matters for the final clamp.
+ *
+ * `sign` is passed as -1 for Y so the caller does not have to remember that the
+ * axis was flipped: the old offset grew downwards, the new one grows upwards. */
+static gint
+time_out_pixels_to_percent (gint  offset,
+                            gint  screen,
+                            gint  sign)
+{
+  gint value, magnitude, percent;
+
+  if (screen <= 0)
+    return 0;
+
+  /* Fold the axis direction in first, then round the magnitude, so the result
+   * is symmetric around zero rather than biased towards the positive side. */
+  value = offset * sign;
+  magnitude = ABS (value);
+
+  percent = (magnitude * 200 + screen / 2) / screen;
+  if (value < 0)
+    percent = -percent;
+
+  return CLAMP (percent, BREAK_WINDOW_POS_MIN, BREAK_WINDOW_POS_MAX);
+}
+
+
 static void
 time_out_load_settings (TimeOutPlugin *time_out)
 {
@@ -4431,72 +4497,90 @@ time_out_load_settings (TimeOutPlugin *time_out)
           image_rotate_seconds = xfce_rc_read_int_entry (rc, "chronoguard-image-rotate-seconds", image_rotate_seconds);
           hide_break_countdown = xfce_rc_read_bool_entry (rc, "chronoguard-hide-break-countdown", hide_break_countdown);
           message_font = g_strdup (xfce_rc_read_entry (rc, "chronoguard-message-font", ""));
-          /* 2.2.0 released this pair with a different meaning: an absolute
-           * top-left corner, where -1 meant "centre". It is now an offset from
-           * the screen centre to the window centre, where 0 is centre.
+          /* The position has changed meaning twice, so there are three
+           * generations of stored value to read:
            *
-           * The keys are deliberately *new* rather than reused. Reusing them
-           * would silently reinterpret every existing value: a stored 300,200
-           * - the top-left corner of a window - would become "shift 300px right
-           * and 200px down", a different position again. An old configuration
-           * is read from the old keys, converted to the equivalent offset once,
-           * and written back under the new names so the conversion happens
-           * exactly once.
+           *   2.2.0 and older  chronoguard-break-window-x/y
+           *                    an absolute top-left corner, -1 = centre
+           *   2.2.1            chronoguard-break-offset-x/y
+           *                    a pixel offset from the screen centre to the
+           *                    centre of the window
+           *   2.2.2            chronoguard-break-position-x/y
+           *                    a percentage of half a screen, +Y = up
            *
-           * The old corner (x,y) placed the window's *top-left* there, so its
-           * centre was at (x + w/2, y + h/2); the new offset is that minus the
-           * centre of the monitor. With no display information to convert
-           * against, fall back to centring, which is the old "-1" meaning. */
-          if (xfce_rc_has_entry (rc, "chronoguard-break-offset-x"))
+           * Each generation got its own key rather than reusing the previous
+           * one, because the units differ: 300 means "300 pixels right" to one
+           * version and "300 percent right" - i.e. clamped to the edge - to the
+           * next. Reusing a key would silently move everyone's window to a
+           * corner on upgrade. Old values are converted once, written back
+           * under the newest key, and never read again. */
+          if (xfce_rc_has_entry (rc, "chronoguard-break-position-x"))
             {
-              break_window_x = xfce_rc_read_int_entry (
-                  rc, "chronoguard-break-offset-x", 0);
-              break_window_y = xfce_rc_read_int_entry (
-                  rc, "chronoguard-break-offset-y", 0);
+              break_window_x = CLAMP (xfce_rc_read_int_entry (
+                                          rc, "chronoguard-break-position-x", 0),
+                                      BREAK_WINDOW_POS_MIN, BREAK_WINDOW_POS_MAX);
+              break_window_y = CLAMP (xfce_rc_read_int_entry (
+                                          rc, "chronoguard-break-position-y", 0),
+                                      BREAK_WINDOW_POS_MIN, BREAK_WINDOW_POS_MAX);
             }
           else
             {
-              gint old_x = xfce_rc_read_int_entry (
-                  rc, "chronoguard-break-window-x", -1);
-              gint old_y = xfce_rc_read_int_entry (
-                  rc, "chronoguard-break-window-y", -1);
+              GdkDisplay  *legacy_display = gdk_display_get_default ();
+              GdkMonitor  *legacy_monitor = (legacy_display != NULL)
+                                              ? gdk_display_get_primary_monitor (legacy_display)
+                                              : NULL;
+              GdkRectangle g = { 0, 0, 0, 0 };
+              gint         offset_x = 0;
+              gint         offset_y = 0;
 
-              /* -1 is the old "centre" sentinel. 0,0 is also treated as centre
-               * rather than as a corner: it is the old default's neighbour and
-               * "top-left corner of the screen" was never a useful setting, so
-               * the odds that someone meant it are far lower than the odds that
-               * this is a default someone poked at. */
-              if (old_x <= 0 || old_y <= 0)
+              if (legacy_monitor != NULL)
+                gdk_monitor_get_geometry (legacy_monitor, &g);
+
+              if (xfce_rc_has_entry (rc, "chronoguard-break-offset-x"))
                 {
-                  /* Old sentinel: centred, which is 0,0 in the new meaning. */
-                  break_window_x = 0;
-                  break_window_y = 0;
+                  offset_x = xfce_rc_read_int_entry (
+                      rc, "chronoguard-break-offset-x", 0);
+                  offset_y = xfce_rc_read_int_entry (
+                      rc, "chronoguard-break-offset-y", 0);
                 }
               else
                 {
-                  GdkDisplay  *legacy_display = gdk_display_get_default ();
-                  GdkMonitor  *legacy_monitor = (legacy_display != NULL)
-                                                  ? gdk_display_get_primary_monitor (legacy_display)
-                                                  : NULL;
+                  gint old_x = xfce_rc_read_int_entry (
+                      rc, "chronoguard-break-window-x", -1);
+                  gint old_y = xfce_rc_read_int_entry (
+                      rc, "chronoguard-break-window-y", -1);
 
-                  if (legacy_monitor != NULL)
+                  /* -1 is the old "centre" sentinel. 0,0 is treated as centre
+                   * too rather than as a corner: "top-left corner of the
+                   * screen" was never a useful setting, so the odds that
+                   * someone meant it are far lower than the odds that this is a
+                   * default someone poked at. */
+                  if (old_x > 0 && old_y > 0)
                     {
-                      GdkRectangle g;
-                      gdk_monitor_get_geometry (legacy_monitor, &g);
+                      /* The old corner placed the window's *top-left* there, so
+                       * the window's centre sat at (x + w/2, y + h/2). */
+                      offset_x = old_x + CORNER_PROBE_W / 2
+                                 - (g.x + g.width / 2);
+                      offset_y = old_y + CORNER_PROBE_H / 2
+                                 - (g.y + g.height / 2);
+                    }
+                }
 
-                      /* The window is not realized yet, so use its default
-                       * size; the conversion only has to be close enough to
-                       * keep a configured corner recognisable. */
-                      break_window_x = old_x + CORNER_PROBE_W / 2
-                                       - (g.x + g.width / 2);
-                      break_window_y = old_y + CORNER_PROBE_H / 2
-                                       - (g.y + g.height / 2);
-                    }
-                  else
-                    {
-                      break_window_x = 0;
-                      break_window_y = 0;
-                    }
+              if (g.width > 0 && g.height > 0)
+                {
+                  /* X keeps its direction; Y is flipped, because the stored
+                   * pixel offsets grew downwards and the percentage grows up. */
+                  break_window_x = time_out_pixels_to_percent (
+                      offset_x, g.width, +1);
+                  break_window_y = time_out_pixels_to_percent (
+                      offset_y, g.height, -1);
+                }
+              else
+                {
+                  /* No display information to convert against: centring is
+                   * the safest reading, and it is what 0,0 now means. */
+                  break_window_x = 0;
+                  break_window_y = 0;
                 }
             }
 
@@ -4768,10 +4852,11 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_bool_entry (rc, "chronoguard-hide-break-countdown", time_out->hide_break_countdown);
           xfce_rc_write_entry (rc, "chronoguard-message-font",
                                time_out->message_font != NULL ? time_out->message_font : "");
-          /* Written under the offset names; the 2.2.0 corner keys are left
-           * untouched as a one-way record of what was there before. */
-          xfce_rc_write_int_entry (rc, "chronoguard-break-offset-x", time_out->break_window_x);
-          xfce_rc_write_int_entry (rc, "chronoguard-break-offset-y", time_out->break_window_y);
+          /* Written under the newest (percentage) names; the older pixel and
+           * corner keys are left untouched as a one-way record of what was
+           * there before, so a downgrade still finds its own values. */
+          xfce_rc_write_int_entry (rc, "chronoguard-break-position-x", time_out->break_window_x);
+          xfce_rc_write_int_entry (rc, "chronoguard-break-position-y", time_out->break_window_y);
           xfce_rc_write_bool_entry (rc, "chronoguard-persist-state", time_out->persist_state);
           xfce_rc_write_bool_entry (rc, "chronoguard-allow-cancel", time_out->allow_cancel);
           xfce_rc_write_int_entry (rc, "chronoguard-cancel-window-seconds", time_out->cancel_window_seconds);

@@ -97,8 +97,9 @@ struct _TimeOutLockScreen
   gchar          *message_text;   /* stored so it can be re-applied after show */
   gint            message_index;  /* index into break_message_table, -1 = none */
   gchar          *message_font;   /* Pango font description, NULL = built-in style */
-  gint            window_x;       /* absolute break-window position, <0 = center */
-  gint            window_y;
+  gint            window_x;       /* break-window position, -100..100 percent of
+                                   * half a screen from the screen centre */
+  gint            window_y;       /* same, but positive = up */
   GtkWidget      *postpone_button;
   GtkWidget      *lock_button;
   GtkWidget      *resume_button;
@@ -232,8 +233,8 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   lock_screen->message_text = NULL;
   lock_screen->message_index = -1;
   lock_screen->message_font = NULL;
-  lock_screen->window_x = -1;
-  lock_screen->window_y = -1;
+  lock_screen->window_x = 0;
+  lock_screen->window_y = 0;
 
   /* Create information window. The width is fixed for a stable reading
    * rhythm; the height is measured from the content in place_window() (icon,
@@ -631,19 +632,34 @@ time_out_lock_screen_fit_height (TimeOutLockScreen *lock_screen)
   gtk_window_resize (GTK_WINDOW (lock_screen->window), width, height);
 }
 
-/* Move the small window to an offset from the centre of the active monitor.
+/* Move the small window to a position given as a percentage of the monitor.
  *
- * The coordinates are the ones the settings dialog offers: X grows to the
- * right, Y grows downwards, and both are measured from the *centre* of the
- * screen to the *centre* of the window. So (0,0) is dead centre, a positive X
- * pushes the window right, a positive Y pushes it down, and (-200,-150) puts
- * it up and to the left. The four quadrants fall out of the signs.
+ * Percentages, not pixels, because a percentage reads the same on every screen:
+ * X = 50 means "the middle of the right half" whether the monitor is 1920 or
+ * 3840 wide, while the equivalent pixel count has to be recomputed by hand.
  *
- * Every candidate is clamped so the whole window stays on the monitor: the
- * window can be moved right up to the screen edge but no further, which is
- * what stops a large offset from pushing the buttons off-screen. If the window
- * is wider or taller than the monitor the clamp degenerates to the monitor
- * origin, so the top-left corner stays visible instead of nothing at all. */
+ * Both axes are measured from the *centre* of the screen and say where the
+ * *centre* of the window goes. The scale is half a screen per 100%, which makes
+ * the round numbers land where they are expected to:
+ *
+ *   X: -100 = left edge, -50 = middle of the left half, 0 = centre,
+ *      +50 = middle of the right half, +100 = right edge.
+ *   Y: +100 = top edge, +50 = middle of the top half, 0 = centre,
+ *      -50 = middle of the bottom half, -100 = bottom edge.
+ *
+ * So 50% is exactly a quarter of the way in from the centre, i.e. the middle of
+ * a half - the number matches what the eye expects rather than depending on how
+ * wide the window happens to be.
+ *
+ * Positive Y is *up*, which is how people describe a position ("upper right")
+ * and the opposite of GTK's own y axis; the flip happens below.
+ *
+ * The result is clamped so the whole window stays on the monitor. That only
+ * ever bites at the extremes: -100 puts the window's *centre* on the left edge,
+ * which would leave half of it off-screen, so the clamp parks it flush against
+ * the edge instead. In other words +-100 means "as far as it goes", and every
+ * value in between keeps its literal meaning. The clamp is also what stops a
+ * hand-edited rc file from stranding the window off-screen. */
 static void
 time_out_lock_screen_move_anchored (TimeOutLockScreen *lock_screen)
 {
@@ -651,6 +667,7 @@ time_out_lock_screen_move_anchored (TimeOutLockScreen *lock_screen)
   GdkMonitor  *monitor;
   GdkRectangle geometry;
   gint         win_w, win_h;
+  gint         pct_x, pct_y;
   gint         x, y;
 
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
@@ -678,9 +695,16 @@ time_out_lock_screen_move_anchored (TimeOutLockScreen *lock_screen)
   win_w = gtk_widget_get_allocated_width (lock_screen->window);
   win_h = gtk_widget_get_allocated_height (lock_screen->window);
 
-  /* Centre the window on the monitor, then shift by the configured offset. */
-  x = geometry.x + (geometry.width  - win_w) / 2 + lock_screen->window_x;
-  y = geometry.y + (geometry.height - win_h) / 2 + lock_screen->window_y;
+  /* window_x/window_y are percentages: 100% = half a monitor, so the shift is
+   * (percentage / 100) * (monitor / 2). GTK's y axis grows downwards while the
+   * setting grows upwards, hence the minus sign on Y. */
+  pct_x = CLAMP (lock_screen->window_x, -100, 100);
+  pct_y = CLAMP (lock_screen->window_y, -100, 100);
+
+  x = geometry.x + (geometry.width  - win_w) / 2
+      + (geometry.width  / 2) * pct_x / 100;
+  y = geometry.y + (geometry.height - win_h) / 2
+      - (geometry.height / 2) * pct_y / 100;
 
   /* Keep every pixel on the monitor. The upper bound can fall below the lower
    * one when the window is larger than the screen; MAX() then keeps it pinned
@@ -883,9 +907,14 @@ time_out_lock_screen_show (TimeOutLockScreen *lock_screen, gint max_sec)
     }
 
   /* If the message label only became visible now, the window was sized
-   * without it. Grow the window so the text is never clipped. */
+   * without it. Grow the window so the text is never clipped, then re-apply
+   * the position: the target is the window's centre, so a height change without
+   * a re-place would shift where the window actually sits. */
   if (!lock_screen->image_fullscreen)
-    time_out_lock_screen_fit_height (lock_screen);
+    {
+      time_out_lock_screen_fit_height (lock_screen);
+      time_out_lock_screen_move_anchored (lock_screen);
+    }
 
   /* Grab keyboard. Remember whether we actually hold it so hide()/finalize()
    * never release a grab that belongs to another program. */
@@ -1107,7 +1136,15 @@ time_out_lock_screen_show_preview (TimeOutLockScreen *lock_screen,
    * full-screen preview is sized by its monitor and must not be shrunk back. */
   if (!lock_screen->image_fullscreen ||
       (lock_screen->preview && !lock_screen->preview_fullscreen))
-    time_out_lock_screen_fit_height (lock_screen);
+    {
+      time_out_lock_screen_fit_height (lock_screen);
+
+      /* The window just changed height, and the target position is expressed
+       * through the window's *centre*, so a stale placement is off by half the
+       * difference. Re-apply it now instead of leaving the bottom edge a few
+       * pixels below where it was asked to be. */
+      time_out_lock_screen_move_anchored (lock_screen);
+    }
 
   /* Click or key press anywhere on the preview dismisses it. */
   lock_screen->preview_click_handler = g_signal_connect (

@@ -1,3 +1,42 @@
+2.2.2 (2026-12-15)
+=====
+The break window position is expressed as a percentage of the screen instead of
+a pixel offset, and the Y axis now counts upwards.
+
+Pixels do not survive a change of screen. A stored +480 is "the middle of the
+right half" on a 1920px monitor and a quarter of the way in on a 3840px one, so
+the number had to be recomputed by hand for every machine and every resolution
+change. The value is now a percentage where 100% is half a screen: X = +50 is
+the middle of the right half, and Y = +50 the middle of the top half, on any
+screen. The four area centres are -50/+50 combinations, so "put it in the middle
+of the upper right" is a number pair that can be remembered rather than derived.
+
+Y was positive-down, which meant the natural way to describe a position ("upper
+right") required a minus sign. It is positive-up now, matching X's positive-right
+and matching how people actually say it.
+
+The percentage is measured against half the monitor, not against the slack the
+window has to move in, so +50 is the exact centre of a half regardless of how
+wide the message makes the window. The trade-off is at the extremes: at -100 the
+window's *centre* would sit on the screen edge, leaving half of it outside, so
+the clamp parks it flush against the edge instead. Everything between -99 and +99
+keeps its literal meaning.
+
+The rc keys are new again (chronoguard-break-position-x/y). Reusing the pixel
+keys would have read a stored 480 as 480 percent and clamped every window to a
+corner on upgrade. Both older generations are converted once, at load time: the
+2.2.0 absolute corner, and the 2.2.1 pixel offset - the latter by dividing by
+screen/200, with Y's sign flipped. Nothing is converted twice, because writing
+the new key makes the migration branch unreachable.
+
+The spin buttons now run -100..100 with a step of 5 and a "%" after each field.
+Any whole number can still be typed in.
+
+The window is also re-placed after the post-map height measurement. The target
+is the window's centre, so a window that grew by 12px after being positioned sat
+6px below where it was asked to be; re-running the placement closes that gap.
+
+
 2.2.1 (2026-12-15)
 =====
 The preview became a real rehearsal, and the break window position became an

@@ -71,20 +71,22 @@ void               time_out_lock_screen_set_message_text    (TimeOutLockScreen *
  * both built-in and user-supplied messages, including multi-line ones. */
 void               time_out_lock_screen_set_message_font    (TimeOutLockScreen *lock_screen,
                                                              const gchar       *font_name);
-/* Place the small break window by an offset from the centre of the active
- * monitor. X grows to the right, Y grows downwards, and both are measured
- * from the screen centre to the window centre:
+/* Place the small break window by a percentage of the active monitor. The
+ * values are percentages, not pixels, so the same setting means the same place
+ * on any screen size. Both axes are measured from the *centre* of the screen
+ * and describe where the *centre* of the window goes; 100% is half a screen:
  *
- *   (   0,    0)  dead centre
- *   ( 200,    0)  right half, vertically centred
- *   ( 200, -150)  upper-right quadrant, above centre
- *   ( 200,  150)  lower-right quadrant, below centre
- *   (-200,  150)  lower-left quadrant
+ *   X:  -100 = left edge,   -50 = middle of the left half,   0 = centre,
+ *        +50 = middle of the right half, +100 = right edge
+ *   Y:  +100 = top edge,    +50 = middle of the top half,    0 = centre,
+ *        -50 = middle of the bottom half, -100 = bottom edge
  *
- * So a negative Y means "up": the screen centre is the origin, not the
- * top-left corner. The window is clamped to the monitor, so an offset large
- * enough to push it past an edge stops at that edge instead of going
- * off-screen. Ignored in full-screen image mode. */
+ * So 50% is a quarter of the screen either way from the centre, which is the
+ * middle of that half. Positive Y is *up*, matching how a position is spoken
+ * ("upper right") and the opposite of GTK's own y axis. The result is clamped
+ * so the window never leaves the monitor: at +-100 the window sits flush
+ * against the edge rather than hanging half off it.
+ * Ignored in full-screen image mode. */
 void               time_out_lock_screen_set_window_position (TimeOutLockScreen *lock_screen,
                                                              gint               x,
                                                              gint               y);
