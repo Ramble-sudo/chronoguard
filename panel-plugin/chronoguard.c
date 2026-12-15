@@ -67,10 +67,17 @@
 #define DEFAULT_RANDOM_MESSAGES            TRUE  /* show a random break message */
 #define DEFAULT_USE_DEFAULT_MESSAGES       TRUE  /* built-in messages take part in the random draw */
 #define DEFAULT_HIDE_BREAK_COUNTDOWN       FALSE /* hide the countdown text in the break window */
-/* NULL keeps the built-in bold 12pt message style; -1/-1 centers the break window. */
+/* NULL keeps the built-in bold 12pt message style; 0/0 centers the break
+ * window (the offset is measured from the screen centre, so 0 is "no shift"). */
 #define DEFAULT_MESSAGE_FONT               NULL
-#define DEFAULT_BREAK_WINDOW_X             -1
-#define DEFAULT_BREAK_WINDOW_Y             -1
+#define DEFAULT_BREAK_WINDOW_X             0
+#define DEFAULT_BREAK_WINDOW_Y             0
+/* Nominal break-window size, used only to convert a position stored by 2.2.0
+ * (an absolute top-left corner) into the centre offset used from 2.2.1 on. The
+ * exact size is not needed: the conversion just has to land close enough that
+ * a corner the user picked still reads as that corner. */
+#define CORNER_PROBE_W                     360
+#define CORNER_PROBE_H                     220
 #define DEFAULT_IMAGE_ROTATE_SECONDS       5     /* seconds between image switches, 0 = off */
 #define DEFAULT_PERSIST_STATE              FALSE /* persist countdown state across restarts */
 #define DEFAULT_ALLOW_CANCEL               TRUE  /* allow cancelling the current break */
@@ -360,6 +367,8 @@ static void           time_out_image_list_add_files               (GtkButton    
 static void           time_out_preview_break                      (GtkButton         *button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_refresh_preview                    (TimeOutPlugin     *time_out);
+static void           time_out_preview_ended                      (TimeOutLockScreen *lock_screen,
+                                                                   TimeOutPlugin     *time_out);
 static void           time_out_image_rotate_changed               (GtkSpinButton     *spin,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_skip_disable_changed               (GtkSpinButton     *spin_button,
@@ -822,6 +831,11 @@ time_out_new (XfcePanelPlugin *plugin)
 
   /* Connect to 'cancel' signal of the lock screen */
   g_signal_connect (G_OBJECT (time_out->lock_screen), "cancel", G_CALLBACK (time_out_cancel), time_out);
+
+  /* A preview may start an image rotation or a video player; both belong to
+   * the plugin, so the window has to tell it when the preview ends. */
+  g_signal_connect (G_OBJECT (time_out->lock_screen), "preview-ended",
+                    G_CALLBACK (time_out_preview_ended), time_out);
 
   /* Create countdowns */
   time_out->break_countdown = time_out_countdown_new ();
@@ -2109,11 +2123,14 @@ time_out_build_message_frame (GtkWidget       *page,
   {
     GtkWidget *pos_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
 
-    label = gtk_label_new (_("Left:"));
+    label = gtk_label_new (_("X:"));
     gtk_container_add (GTK_CONTAINER (pos_box), label);
     gtk_widget_show (label);
 
-    spin = gtk_spin_button_new_with_range (-1, 8192, 1);
+    /* Offset from the centre, so negative values are meaningful: they put the
+     * window left of / above the centre. The old range stopped at -1, which
+     * made only "centre or below-right" reachable. */
+    spin = gtk_spin_button_new_with_range (-8192, 8192, 1);
     gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->break_window_x);
     g_object_set_data (G_OBJECT (spin), "position-axis", GINT_TO_POINTER (0));
     g_signal_connect (spin, "value-changed",
@@ -2121,11 +2138,11 @@ time_out_build_message_frame (GtkWidget       *page,
     gtk_container_add (GTK_CONTAINER (pos_box), spin);
     gtk_widget_show (spin);
 
-    label = gtk_label_new (_("Top:"));
+    label = gtk_label_new (_("Y:"));
     gtk_container_add (GTK_CONTAINER (pos_box), label);
     gtk_widget_show (label);
 
-    spin = gtk_spin_button_new_with_range (-1, 8192, 1);
+    spin = gtk_spin_button_new_with_range (-8192, 8192, 1);
     gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->break_window_y);
     g_object_set_data (G_OBJECT (spin), "position-axis", GINT_TO_POINTER (1));
     g_signal_connect (spin, "value-changed",
@@ -2138,7 +2155,9 @@ time_out_build_message_frame (GtkWidget       *page,
   }
 
   label = gtk_label_new (
-      _("Pixels from the screen origin. -1 centers the window on the active monitor."));
+      _("Offset in pixels from the screen centre to the window centre. "
+        "0,0 is dead centre; X grows right, Y grows down, so negative Y "
+        "means above the centre. The window never leaves the screen."));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
   gtk_grid_attach (GTK_GRID (grid), label, 1, 5, 1, 1);
@@ -2697,9 +2716,11 @@ time_out_configure (XfcePanelPlugin *plugin,
     GtkWidget *preview_button = gtk_button_new_with_label (_("Preview"));
 
     gtk_widget_set_tooltip_text (preview_button,
-        _("Show the break window with the current position, size, font and "
-          "message. It closes itself after a few seconds, or on the next "
-          "click."));
+        _("Show this break as it will really happen, with the current action, "
+          "content, position, size and font. Pictures fill the screen and "
+          "rotate; a video really plays. It closes itself after a few seconds, "
+          "or on the next click. The session is not locked, even for the "
+          "screensaver action, because that cannot be undone by a preview."));
     g_signal_connect (preview_button, "clicked",
                       G_CALLBACK (time_out_preview_break), time_out);
     gtk_grid_attach (GTK_GRID (grid), preview_button, 2, 0, 1, 1);
@@ -4410,8 +4431,75 @@ time_out_load_settings (TimeOutPlugin *time_out)
           image_rotate_seconds = xfce_rc_read_int_entry (rc, "chronoguard-image-rotate-seconds", image_rotate_seconds);
           hide_break_countdown = xfce_rc_read_bool_entry (rc, "chronoguard-hide-break-countdown", hide_break_countdown);
           message_font = g_strdup (xfce_rc_read_entry (rc, "chronoguard-message-font", ""));
-          break_window_x = xfce_rc_read_int_entry (rc, "chronoguard-break-window-x", break_window_x);
-          break_window_y = xfce_rc_read_int_entry (rc, "chronoguard-break-window-y", break_window_y);
+          /* 2.2.0 released this pair with a different meaning: an absolute
+           * top-left corner, where -1 meant "centre". It is now an offset from
+           * the screen centre to the window centre, where 0 is centre.
+           *
+           * The keys are deliberately *new* rather than reused. Reusing them
+           * would silently reinterpret every existing value: a stored 300,200
+           * - the top-left corner of a window - would become "shift 300px right
+           * and 200px down", a different position again. An old configuration
+           * is read from the old keys, converted to the equivalent offset once,
+           * and written back under the new names so the conversion happens
+           * exactly once.
+           *
+           * The old corner (x,y) placed the window's *top-left* there, so its
+           * centre was at (x + w/2, y + h/2); the new offset is that minus the
+           * centre of the monitor. With no display information to convert
+           * against, fall back to centring, which is the old "-1" meaning. */
+          if (xfce_rc_has_entry (rc, "chronoguard-break-offset-x"))
+            {
+              break_window_x = xfce_rc_read_int_entry (
+                  rc, "chronoguard-break-offset-x", 0);
+              break_window_y = xfce_rc_read_int_entry (
+                  rc, "chronoguard-break-offset-y", 0);
+            }
+          else
+            {
+              gint old_x = xfce_rc_read_int_entry (
+                  rc, "chronoguard-break-window-x", -1);
+              gint old_y = xfce_rc_read_int_entry (
+                  rc, "chronoguard-break-window-y", -1);
+
+              /* -1 is the old "centre" sentinel. 0,0 is also treated as centre
+               * rather than as a corner: it is the old default's neighbour and
+               * "top-left corner of the screen" was never a useful setting, so
+               * the odds that someone meant it are far lower than the odds that
+               * this is a default someone poked at. */
+              if (old_x <= 0 || old_y <= 0)
+                {
+                  /* Old sentinel: centred, which is 0,0 in the new meaning. */
+                  break_window_x = 0;
+                  break_window_y = 0;
+                }
+              else
+                {
+                  GdkDisplay  *legacy_display = gdk_display_get_default ();
+                  GdkMonitor  *legacy_monitor = (legacy_display != NULL)
+                                                  ? gdk_display_get_primary_monitor (legacy_display)
+                                                  : NULL;
+
+                  if (legacy_monitor != NULL)
+                    {
+                      GdkRectangle g;
+                      gdk_monitor_get_geometry (legacy_monitor, &g);
+
+                      /* The window is not realized yet, so use its default
+                       * size; the conversion only has to be close enough to
+                       * keep a configured corner recognisable. */
+                      break_window_x = old_x + CORNER_PROBE_W / 2
+                                       - (g.x + g.width / 2);
+                      break_window_y = old_y + CORNER_PROBE_H / 2
+                                       - (g.y + g.height / 2);
+                    }
+                  else
+                    {
+                      break_window_x = 0;
+                      break_window_y = 0;
+                    }
+                }
+            }
+
           break_video_path = g_strdup (xfce_rc_read_entry (rc, "break-video-path", ""));
           break_command_enabled = xfce_rc_read_bool_entry (rc, "chronoguard-break-command-enabled", break_command_enabled);
           break_command = g_strdup (xfce_rc_read_entry (rc, "break-command", ""));
@@ -4680,8 +4768,10 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_bool_entry (rc, "chronoguard-hide-break-countdown", time_out->hide_break_countdown);
           xfce_rc_write_entry (rc, "chronoguard-message-font",
                                time_out->message_font != NULL ? time_out->message_font : "");
-          xfce_rc_write_int_entry (rc, "chronoguard-break-window-x", time_out->break_window_x);
-          xfce_rc_write_int_entry (rc, "chronoguard-break-window-y", time_out->break_window_y);
+          /* Written under the offset names; the 2.2.0 corner keys are left
+           * untouched as a one-way record of what was there before. */
+          xfce_rc_write_int_entry (rc, "chronoguard-break-offset-x", time_out->break_window_x);
+          xfce_rc_write_int_entry (rc, "chronoguard-break-offset-y", time_out->break_window_y);
           xfce_rc_write_bool_entry (rc, "chronoguard-persist-state", time_out->persist_state);
           xfce_rc_write_bool_entry (rc, "chronoguard-allow-cancel", time_out->allow_cancel);
           xfce_rc_write_int_entry (rc, "chronoguard-cancel-window-seconds", time_out->cancel_window_seconds);
@@ -5216,6 +5306,23 @@ time_out_pick_break_message (TimeOutPlugin *time_out)
 
 
 
+/* The lock screen says this when a preview ends, by timeout, by click, or by
+ * hide(). Anything the preview started outside the window has to stop here, or
+ * it would outlive the preview: a rotating picture over the settings dialog,
+ * or a video player with no break left to stop it. */
+static void
+time_out_preview_ended (TimeOutLockScreen *lock_screen,
+                        TimeOutPlugin     *time_out)
+{
+  g_return_if_fail (time_out != NULL);
+
+  time_out_stop_image_rotation (time_out);
+  time_out_stop_video (time_out);
+  time_out_lock_screen_clear_background (time_out->lock_screen);
+}
+
+
+
 /* Re-run a preview that is already on screen, so a change to the font, the
  * position or the message shows up immediately instead of only on the next
  * preview. Does nothing when no preview is running. */
@@ -5230,23 +5337,48 @@ time_out_refresh_preview (TimeOutPlugin *time_out)
   time_out_pick_break_message (time_out);
   time_out_lock_screen_set_countdown_visible (time_out->lock_screen,
                                               !time_out->hide_break_countdown);
-  time_out_lock_screen_show_preview (time_out->lock_screen,
-                                     time_out->lock_countdown_seconds);
+  /* Keep the layout the preview was started with: a full-screen preview of a
+   * picture must not fall back to the small window just because the font was
+   * changed, and a small preview must not become full screen. */
+  time_out_lock_screen_show_preview (
+      time_out->lock_screen,
+      time_out->lock_countdown_seconds,
+      (time_out->break_action == BREAK_ACTION_IMAGE ||
+       time_out->break_action == BREAK_ACTION_VIDEO));
 }
 
 
 
 /* "Preview" button in the settings dialog.
  *
- * Shows the real break window with the current settings, so the position, the
- * size, the font and the message can be judged instead of guessed. Deliberately
- * a preview and not a real break: no countdown runs, the panel timer is not
- * touched, and the window closes itself after a few seconds or on the next
- * click. */
+ * Shows the break the way it will really happen, with every setting as it is
+ * right now - the action, the content, the position, the size, the font, the
+ * message, the buttons. Reading numbers out of spin buttons cannot answer
+ * "what will this look like?", so the preview drives the same objects and the
+ * same helpers a real break does.
+ *
+ * It is a preview and not a break, but the only thing it deliberately keeps
+ * out is the break's *consequences*:
+ *
+ *   - the countdown does not run, so the panel's work timer is untouched;
+ *   - the keyboard is not grabbed (a preview that swallowed all input would
+ *     trap the user inside the settings dialog);
+ *   - the screensaver action is shown, not invoked: locking is irreversible,
+ *     and a preview that locks the session cannot be dismissed by the five
+ *     second timeout that dismisses everything else;
+ *   - the break command is not run (it would outlive the preview).
+ *
+ * Everything on screen *is* real: the message window with its position, size,
+ * font and buttons, the picture (full screen, rotating, one per monitor), and
+ * the video (a real full-screen player). Whatever those start outside the
+ * window - the rotation timer, the player process - is stopped again through
+ * the "preview-ended" signal when the preview closes. */
 static void
 time_out_preview_break (GtkButton     *button,
                         TimeOutPlugin *time_out)
 {
+  gboolean fullscreen_action;
+
   g_return_if_fail (GTK_IS_BUTTON (button));
   g_return_if_fail (time_out != NULL);
 
@@ -5269,6 +5401,13 @@ time_out_preview_break (GtkButton     *button,
       return;
     }
 
+  /* Stop anything the previous preview left running before starting a new
+   * one: re-previewing after switching the action must not stack a player on
+   * top of the old picture. */
+  time_out_stop_image_rotation (time_out);
+  time_out_stop_video (time_out);
+  time_out_lock_screen_clear_background (time_out->lock_screen);
+
   /* Bring the window's appearance in line with what a real break would do, so
    * the preview answers the whole question and not just the font. Order
    * matters: the image background and the opacity are applied before the
@@ -5290,9 +5429,8 @@ time_out_preview_break (GtkButton     *button,
   time_out_pick_break_message (time_out);
 
   /* Escape hatches appear in the preview exactly where a real break would
-   * show them, so their presence can be judged too. They are made insensitive
-   * by show_preview(), which is what keeps a click from postponing the next
-   * real break. */
+   * show them, so their presence can be judged too. A click on them closes the
+   * preview instead of acting on the next break (see show_preview). */
   time_out_lock_screen_set_allow_cancel (time_out->lock_screen,
                                          time_out->allow_cancel &&
                                          !time_out->strict_mode);
@@ -5303,21 +5441,36 @@ time_out_preview_break (GtkButton     *button,
                                        !time_out->strict_mode);
   time_out_lock_screen_show_resume (time_out->lock_screen, FALSE);
 
-  /* Image mode: show one of the configured pictures as the background. Only
-   * the first one - the preview exists to judge the window, not to wait for
-   * the rotation interval. */
+  /* Image and video cover the screen in a real break, so their preview covers
+   * the screen too; the message window keeps the small, positioned layout
+   * because that is the part the user is positioning. */
+  fullscreen_action = (time_out->break_action == BREAK_ACTION_IMAGE ||
+                       time_out->break_action == BREAK_ACTION_VIDEO);
+
   if (time_out->break_action == BREAK_ACTION_IMAGE)
     {
-      GPtrArray *images = chronoguard_images_collect (time_out->break_image_path,
-                                                     time_out->break_image_dir,
-                                                     time_out->break_image_list);
-
-      if (images != NULL && images->len > 0)
-        time_out_lock_screen_set_background_image (
-            time_out->lock_screen, g_ptr_array_index (images, 0));
-
-      if (images != NULL)
-        g_ptr_array_unref (images);
+      /* Exactly what a real image break does: collect every configured
+       * picture (single file, folder and extra list merged), show the first
+       * and start the rotation. Previewing only the first frame would hide
+       * the rotation interval the user just configured. */
+      time_out_start_image_rotation (time_out);
+    }
+  else if (time_out->break_action == BREAK_ACTION_VIDEO &&
+           time_out->break_video_path != NULL &&
+           *time_out->break_video_path != '\0')
+    {
+      /* A real full-screen player, same arguments as a break. It is stopped by
+       * the "preview-ended" handler when the preview closes. */
+      time_out_start_video (time_out);
+    }
+  else if (time_out->break_action == BREAK_ACTION_SCREENSAVER)
+    {
+      /* The screensaver action is deliberately *not* invoked: Lock() cannot be
+       * undone by the preview's own timeout, so the user would be left at a
+       * password prompt. Its on-screen result is the same window plus a dark
+       * backdrop, so the window is shown and a note in the settings dialog
+       * explains that the session itself is not locked here. */
+      time_out_lock_screen_clear_background (time_out->lock_screen);
     }
 
   /* No fade-in for a preview: a window that starts invisible and fades in
@@ -5325,13 +5478,19 @@ time_out_preview_break (GtkButton     *button,
    * judge for the first seconds. */
   time_out_lock_screen_set_opacity (time_out->lock_screen, 1.0);
 
+  /* A preview always shows the window, including over a video: the window is
+   * what carries the click/timeout dismissal, and without it the only way to
+   * close the preview would be to wait for the player. In a real video break
+   * the window is skipped, but a preview must always stay dismissible. */
   if (!time_out_lock_screen_show_preview (time_out->lock_screen,
-                                          time_out->lock_countdown_seconds))
+                                          time_out->lock_countdown_seconds,
+                                          fullscreen_action))
     {
       /* A real break owns the screen right now; the preview would have to
-       * fight it for the window and the grab. Tell the user rather than
-       * silently doing nothing. */
+       * fight it for the window and the grab. */
       CG_DEBUG ("preview refused: a break is already on screen");
+      time_out_stop_video (time_out);
+      time_out_stop_image_rotation (time_out);
     }
 }
 

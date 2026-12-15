@@ -41,6 +41,7 @@ static gint     time_out_lock_screen_grab_seat     (GdkSeat                *seat
 static gboolean time_out_lock_screen_can_grab_seat (GdkSeat                *seat);
 static void     time_out_lock_screen_place_window  (TimeOutLockScreen      *lock_screen);
 static void     time_out_lock_screen_fit_height    (TimeOutLockScreen      *lock_screen);
+static void     time_out_lock_screen_move_anchored (TimeOutLockScreen      *lock_screen);
 static void     time_out_lock_screen_apply_image_css (GtkWidget            *window,
                                                       const gchar          *css);
 static void     time_out_lock_screen_set_image_content_style (TimeOutLockScreen *lock_screen,
@@ -114,6 +115,12 @@ struct _TimeOutLockScreen
    * A preview holds no grab and runs no countdown, so it must be told apart
    * from a real break everywhere that matters. */
   guint           preview : 1;
+  /* A preview of the image action is shown the way the break really shows it:
+   * full screen, one picture per monitor. The ordinary preview is a small
+   * window, because a small window is what the user is positioning; a
+   * full-screen action has no position to judge and pretending it does would
+   * be the misleading case. */
+  guint           preview_fullscreen : 1;
   guint           preview_timeout_id;
   guint           preview_click_handler;  /* id of the click-to-dismiss handler */
 
@@ -177,6 +184,23 @@ time_out_lock_screen_class_init (TimeOutLockScreenClass *klass)
                 g_cclosure_marshal_VOID__VOID,
                 G_TYPE_NONE,
                 0);
+
+  /* Register 'preview-ended' signal.
+   *
+   * A preview can start things the window itself does not own - the image
+   * rotation timer and an external video player live in the plugin. When the
+   * preview closes (timeout, click, or hide()) it must say so, otherwise those
+   * would outlive it: a video player running over the settings dialog with no
+   * break to stop it. */
+  g_signal_new ("preview-ended",
+                G_TYPE_FROM_CLASS (gobject_class),
+                G_SIGNAL_RUN_LAST | G_SIGNAL_NO_RECURSE | G_SIGNAL_NO_HOOKS,
+                0,
+                NULL,
+                NULL,
+                g_cclosure_marshal_VOID__VOID,
+                G_TYPE_NONE,
+                0);
 }
 
 
@@ -202,6 +226,7 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   lock_screen->seat_grabbed = FALSE;
   lock_screen->fadeout = NULL;
   lock_screen->preview = FALSE;
+  lock_screen->preview_fullscreen = FALSE;
   lock_screen->preview_timeout_id = 0;
   lock_screen->preview_click_handler = 0;
   lock_screen->message_text = NULL;
@@ -606,6 +631,68 @@ time_out_lock_screen_fit_height (TimeOutLockScreen *lock_screen)
   gtk_window_resize (GTK_WINDOW (lock_screen->window), width, height);
 }
 
+/* Move the small window to an offset from the centre of the active monitor.
+ *
+ * The coordinates are the ones the settings dialog offers: X grows to the
+ * right, Y grows downwards, and both are measured from the *centre* of the
+ * screen to the *centre* of the window. So (0,0) is dead centre, a positive X
+ * pushes the window right, a positive Y pushes it down, and (-200,-150) puts
+ * it up and to the left. The four quadrants fall out of the signs.
+ *
+ * Every candidate is clamped so the whole window stays on the monitor: the
+ * window can be moved right up to the screen edge but no further, which is
+ * what stops a large offset from pushing the buttons off-screen. If the window
+ * is wider or taller than the monitor the clamp degenerates to the monitor
+ * origin, so the top-left corner stays visible instead of nothing at all. */
+static void
+time_out_lock_screen_move_anchored (TimeOutLockScreen *lock_screen)
+{
+  GdkDisplay  *display;
+  GdkMonitor  *monitor;
+  GdkRectangle geometry;
+  gint         win_w, win_h;
+  gint         x, y;
+
+  g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  display = gdk_display_get_default ();
+  monitor = (display != NULL)
+              ? gdk_display_get_monitor_at_window (
+                    display, gtk_widget_get_window (lock_screen->window))
+              : NULL;
+
+  if (monitor == NULL && display != NULL)
+    monitor = gdk_display_get_primary_monitor (display);
+
+  if (monitor == NULL)
+    {
+      /* No monitor information (or the window is not realized yet): fall back
+       * to the historical centering, which is also (0,0). */
+      xfce_gtk_window_center_on_active_screen (
+          GTK_WINDOW (lock_screen->window));
+      return;
+    }
+
+  gdk_monitor_get_geometry (monitor, &geometry);
+
+  win_w = gtk_widget_get_allocated_width (lock_screen->window);
+  win_h = gtk_widget_get_allocated_height (lock_screen->window);
+
+  /* Centre the window on the monitor, then shift by the configured offset. */
+  x = geometry.x + (geometry.width  - win_w) / 2 + lock_screen->window_x;
+  y = geometry.y + (geometry.height - win_h) / 2 + lock_screen->window_y;
+
+  /* Keep every pixel on the monitor. The upper bound can fall below the lower
+   * one when the window is larger than the screen; MAX() then keeps it pinned
+   * to the monitor origin rather than flying off to the negative side. */
+  x = CLAMP (x, geometry.x,
+             MAX (geometry.x, geometry.x + geometry.width - win_w));
+  y = CLAMP (y, geometry.y,
+             MAX (geometry.y, geometry.y + geometry.height - win_h));
+
+  gtk_window_move (GTK_WINDOW (lock_screen->window), x, y);
+}
+
 /* Position the break window.
  * - Normal mode: center the small window on the active monitor (upstream behavior).
  * - Image mode: the main window (time + buttons) fills the primary monitor with
@@ -626,25 +713,25 @@ time_out_lock_screen_place_window (TimeOutLockScreen *lock_screen)
   if (lock_screen->image_windows != NULL)
     g_ptr_array_set_size (lock_screen->image_windows, 0);
 
-  /* A preview is always the small window, even when the configured action is
-   * image mode. Full-screen images have no position and no size to judge, and
+  /* A preview is normally the small window, even when the configured action is
+   * image mode: full-screen images have no position and no size to judge, and
    * a preview that covered the whole screen would hide the settings dialog the
-   * user is adjusting. The background image stays applied, so the preview
-   * still shows which picture will be used. */
-  if (!lock_screen->image_fullscreen || lock_screen->preview)
+   * user is adjusting.
+   *
+   * The exception is a preview that is explicitly full screen (the image and
+   * video actions). There the whole point is to see the picture filling the
+   * monitor, and the window is dismissed by the same click/timeout as before,
+   * so it cannot trap anyone. */
+  if (!lock_screen->image_fullscreen ||
+      (lock_screen->preview && !lock_screen->preview_fullscreen))
     {
       /* Restore the normal small-window layout (a previous break may have
-       * been full-screen in image mode). Unless the user picked an absolute
-       * position, center it on the active monitor as before. */
+       * been full-screen in image mode), then place it by the centre offset
+       * the settings dialog configures. */
       gtk_widget_set_halign (lock_screen->content_box, GTK_ALIGN_FILL);
       gtk_widget_set_valign (lock_screen->content_box, GTK_ALIGN_FILL);
       time_out_lock_screen_fit_height (lock_screen);
-      if (lock_screen->window_x >= 0 && lock_screen->window_y >= 0)
-        gtk_window_move (GTK_WINDOW (lock_screen->window),
-                         lock_screen->window_x, lock_screen->window_y);
-      else
-        xfce_gtk_window_center_on_active_screen (
-            GTK_WINDOW (lock_screen->window));
+      time_out_lock_screen_move_anchored (lock_screen);
       return;
     }
 
@@ -818,7 +905,9 @@ time_out_lock_screen_hide (TimeOutLockScreen *lock_screen)
   /* Close a preview if one is running. Its buttons were left sensitive on
    * purpose (see show_preview); a real break resets them from scratch in
    * time_out_start_lock_countdown(), so nothing has to be undone here beyond
-   * dropping the timeout and the click handler. */
+   * dropping the timeout and the click handler. Clearing preview_fullscreen
+   * here as well keeps the next break from inheriting a full-screen layout. */
+  lock_screen->preview_fullscreen = FALSE;
   if (lock_screen->preview)
     time_out_lock_screen_stop_preview (lock_screen);
 
@@ -933,14 +1022,27 @@ time_out_lock_screen_stop_preview (TimeOutLockScreen *lock_screen)
       lock_screen->preview_click_handler = 0;
     }
 
-  lock_screen->preview = FALSE;
+  if (lock_screen->preview)
+    {
+      lock_screen->preview = FALSE;
+      /* Restore the small-window layout promise: the next break must not
+       * inherit the full-screen preview's geometry. */
+      lock_screen->preview_fullscreen = FALSE;
+
+      /* Tell the plugin to stop whatever the preview started outside this
+       * object (image rotation, an external video player). Emitted only on a
+       * real change, not on every call, so show_preview()'s deliberate
+       * "stop then restart" refresh does not kill its own rotation. */
+      g_signal_emit_by_name (lock_screen, "preview-ended");
+    }
 }
 
 
 
 gboolean
 time_out_lock_screen_show_preview (TimeOutLockScreen *lock_screen,
-                                   gint               max_sec)
+                                   gint               max_sec,
+                                   gboolean           fullscreen)
 {
   g_return_val_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen), FALSE);
 
@@ -960,6 +1062,7 @@ time_out_lock_screen_show_preview (TimeOutLockScreen *lock_screen,
     }
 
   lock_screen->preview = TRUE;
+  lock_screen->preview_fullscreen = fullscreen;
   lock_screen->max_seconds = max_sec;
 
   /* Progress bar reflects the configured break length, so the size of the
@@ -999,10 +1102,11 @@ time_out_lock_screen_show_preview (TimeOutLockScreen *lock_screen,
     }
 
   /* The label may only have got its text now, so the height measured in
-   * place_window() can be short. Re-measure with the text in place. A preview
-   * is always the small window (see place_window), so it is measured too even
-   * when the configured action is image mode. */
-  if (!lock_screen->image_fullscreen || lock_screen->preview)
+   * place_window() can be short. Re-measure with the text in place. A small
+   * preview is measured too even when the configured action is image mode; a
+   * full-screen preview is sized by its monitor and must not be shrunk back. */
+  if (!lock_screen->image_fullscreen ||
+      (lock_screen->preview && !lock_screen->preview_fullscreen))
     time_out_lock_screen_fit_height (lock_screen);
 
   /* Click or key press anywhere on the preview dismisses it. */
@@ -1200,13 +1304,7 @@ time_out_lock_screen_set_window_position (TimeOutLockScreen *lock_screen,
    * the position before show(), so this is only for live configuration. */
   if (gtk_widget_get_visible (lock_screen->window) &&
       !lock_screen->image_fullscreen)
-    {
-      if (x >= 0 && y >= 0)
-        gtk_window_move (GTK_WINDOW (lock_screen->window), x, y);
-      else
-        xfce_gtk_window_center_on_active_screen (
-            GTK_WINDOW (lock_screen->window));
-    }
+    time_out_lock_screen_move_anchored (lock_screen);
 }
 
 static void

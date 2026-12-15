@@ -71,9 +71,20 @@ void               time_out_lock_screen_set_message_text    (TimeOutLockScreen *
  * both built-in and user-supplied messages, including multi-line ones. */
 void               time_out_lock_screen_set_message_font    (TimeOutLockScreen *lock_screen,
                                                              const gchar       *font_name);
-/* Place the small break window at an absolute top-left corner, in pixels,
- * relative to the screen origin. Both values < 0 restore centering on the
- * active monitor. Ignored in full-screen image mode. */
+/* Place the small break window by an offset from the centre of the active
+ * monitor. X grows to the right, Y grows downwards, and both are measured
+ * from the screen centre to the window centre:
+ *
+ *   (   0,    0)  dead centre
+ *   ( 200,    0)  right half, vertically centred
+ *   ( 200, -150)  upper-right quadrant, above centre
+ *   ( 200,  150)  lower-right quadrant, below centre
+ *   (-200,  150)  lower-left quadrant
+ *
+ * So a negative Y means "up": the screen centre is the origin, not the
+ * top-left corner. The window is clamped to the monitor, so an offset large
+ * enough to push it past an edge stops at that edge instead of going
+ * off-screen. Ignored in full-screen image mode. */
 void               time_out_lock_screen_set_window_position (TimeOutLockScreen *lock_screen,
                                                              gint               x,
                                                              gint               y);
@@ -97,11 +108,17 @@ void               time_out_lock_screen_ungrab              (TimeOutLockScreen *
  * cannot cancel or postpone anything. Returns FALSE when a real break is
  * already on screen (preview would fight it) or the window cannot be shown.
  *
+ * `fullscreen` previews an action that covers the screen (a break image): the
+ * window is laid out over the whole monitor exactly as the break does, instead
+ * of as a small positioned window. False gives the small-window preview.
+ *
  * The preview closes itself after a few seconds, and any click on it closes it
  * at once. Both happen through time_out_lock_screen_stop_preview(), which is
- * safe to call when no preview is running. */
+ * safe to call when no preview is running, and which emits "preview-ended" so
+ * the caller can stop anything the preview started outside this window. */
 gboolean           time_out_lock_screen_show_preview        (TimeOutLockScreen *lock_screen,
-                                                             gint               max_sec);
+                                                             gint               max_sec,
+                                                             gboolean           fullscreen);
 gboolean           time_out_lock_screen_preview_active      (TimeOutLockScreen *lock_screen);
 void               time_out_lock_screen_stop_preview        (TimeOutLockScreen *lock_screen);
 

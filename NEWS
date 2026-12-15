@@ -1,3 +1,52 @@
+2.2.1 (2026-12-15)
+=====
+The preview became a real rehearsal, and the break window position became an
+offset from the centre of the screen instead of an absolute corner.
+
+The preview used to restore only the window: position, size, font, message. It
+knew nothing about the break *action*, so "show pictures" previewed as the small
+window with a shrunken background and "play a video" previewed as nothing at
+all. It now branches on the action like a real break does: pictures fill the
+screen (one copy per monitor) and really rotate on the configured interval, a
+video really starts a full-screen player on that file, and the message window
+keeps the small positioned layout it always had. The screensaver action shows
+the window but deliberately does not call Lock(): locking cannot be undone, and
+a preview that locks the session cannot be dismissed by the five second timeout
+that dismisses everything else.
+
+Closing a preview now cleans up what it started. The rotation timer and the
+player process live in the plugin, not in the window, so hiding the window would
+have left them running - a player over the settings dialog with no break left to
+stop it. TimeOutLockScreen emits a new "preview-ended" signal on a real state
+change (not on the internal refresh, which would kill the rotation it just
+started) and the plugin stops the rotation, kills the player and clears the
+full-screen background.
+
+The position pair changed meaning. It used to be the absolute top-left corner of
+the window, with -1 meaning "centre" - which made "put it in the middle of the
+upper-right area" an exercise in subtracting half a window width from a screen
+coordinate, and which spent the negative numbers on the sentinel so the left and
+top edges could not be addressed at all. It is now an offset from the centre of
+the screen to the centre of the window: X grows right, Y grows down, 0,0 is dead
+centre, and negative values move left and up. The four quadrants fall out of the
+signs. The window is clamped to the monitor in both directions, so an offset
+large enough to push it past an edge stops at that edge instead of putting the
+buttons where they cannot be seen.
+
+The rc keys are new (chronoguard-break-offset-x/y) rather than reused. Reusing
+them would have silently reinterpreted every stored value: a saved 300,200 - a
+window corner - would have become "shift 300 right and 200 down", a different
+place on a 1920px screen. An old configuration is read from the old keys and
+converted once: -1 (and 0, which was never a useful corner) become centre, and a
+real corner is mapped to the offset that puts the window centre back where the
+corner implied. The conversion needs the window size, which does not exist yet
+at read time, so it uses a nominal 360x220 - it only has to land in the same
+area.
+
+The position spin buttons also accept negative values now (-8192..8192). The old
+range started at -1, so the new negative offsets could not be typed in at all.
+
+
 2.2.0 (2026-12-15)
 =====
 Messages can be grouped, the break window can show a rotation of pictures, and
