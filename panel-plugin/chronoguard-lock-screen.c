@@ -42,6 +42,9 @@ static gboolean time_out_lock_screen_can_grab_seat (GdkSeat                *seat
 static void     time_out_lock_screen_place_window  (TimeOutLockScreen      *lock_screen);
 static void     time_out_lock_screen_fit_height    (TimeOutLockScreen      *lock_screen);
 static void     time_out_lock_screen_move_anchored (TimeOutLockScreen      *lock_screen);
+static void     time_out_lock_screen_place_content_in_monitor (TimeOutLockScreen  *lock_screen,
+                                                               const GdkRectangle *monitor);
+static void     time_out_lock_screen_reposition_image_content (TimeOutLockScreen     *lock_screen);
 static void     time_out_lock_screen_apply_image_css (GtkWidget            *window,
                                                       const gchar          *css);
 static void     time_out_lock_screen_set_image_content_style (TimeOutLockScreen *lock_screen,
@@ -562,38 +565,74 @@ time_out_lock_screen_set_language (TimeOutLockScreen *lock_screen,
 
 
 
-/* Size the small window from its content.
+/* Where the content panel goes inside a monitor, given the configured
+ * percentages.
  *
- * Height is fully content-driven. Width starts at 360 and grows when the
- * message needs it: a user-defined message can be a whole sentence, and
- * wrapping it into a narrow column made the window tall and awkward. Width is
- * capped so a very long paragraph still wraps instead of turning the window
- * into a full-screen bar, and the cap also keeps the layout sane on a small
- * monitor.
- *
- * Height must be measured *at the chosen width*, not taken from the plain
- * minimum requisition. The message label wraps, so the box is height-for-width:
- * measured at its narrowest width it wants more height than it does once it is
- * as wide as the window really is. Asking for the minimum height therefore
- * over-sized the window, and the expanding spacer above the button row quietly
- * swallowed the difference -- that was the large blank band between the
- * progress bar and the buttons.
- *
- * Called both before centering and again after the message label is
- * (re)applied on show, so late text is never clipped. */
+ * Shared by both layouts so a percentage means the same thing whether the panel
+ * is the whole window (the message action) or sits on top of a full-screen
+ * picture (the image action). The maths is the small-window maths: start from
+ * the centre of the monitor, shift by a percentage of half the monitor, then
+ * clamp so the panel never leaves the screen. */
 static void
-time_out_lock_screen_fit_height (TimeOutLockScreen *lock_screen)
+time_out_lock_screen_content_position (TimeOutLockScreen   *lock_screen,
+                                       const GdkRectangle  *monitor,
+                                       gint                 box_w,
+                                       gint                 box_h,
+                                       gint                *x_out,
+                                       gint                *y_out)
 {
-  const gint    min_width = 360;
-  const gint    max_width = 720;
-  gint          width;
-  gint          height;
-  gint          min_height;
-  gint          natural_height;
+  gint pct_x, pct_y;
+  gint x, y;
+
+  pct_x = CLAMP (lock_screen->window_x, -100, 100);
+  pct_y = CLAMP (lock_screen->window_y, -100, 100);
+
+  x = monitor->x + (monitor->width  - box_w) / 2
+      + (monitor->width  / 2) * pct_x / 100;
+  y = monitor->y + (monitor->height - box_h) / 2
+      - (monitor->height / 2) * pct_y / 100;
+
+  *x_out = CLAMP (x, monitor->x,
+                  MAX (monitor->x, monitor->x + monitor->width - box_w));
+  *y_out = CLAMP (y, monitor->y,
+                  MAX (monitor->y, monitor->y + monitor->height - box_h));
+}
+
+/* Choose the content size from the message, and pin it to the box.
+ *
+ * Split out of time_out_lock_screen_fit_height() because the full-screen image
+ * layout needs the *size* of the panel without resizing the window: there the
+ * window is the whole monitor and it is the panel that moves. */
+static void
+time_out_lock_screen_measure_content (TimeOutLockScreen *lock_screen,
+                                      gint              *width_out,
+                                      gint              *height_out)
+{
+  const gint     min_width = 360;
+  const gint     max_width = 720;
+  gint           width;
+  gint           min_height;
+  gint           natural_height;
   GtkRequisition minimum;
   GtkRequisition natural;
 
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  /* Measure against a neutral layout.
+   *
+   * The box is height-for-width: how tall it wants to be depends on how wide it
+   * is allowed to be. A previous placement in the full-screen layout left
+   * START alignment and margins behind, which shrink the width available to the
+   * box, so measuring without clearing them reported a panel many times its
+   * real height (646px instead of 212px) - and that wrong height was then used
+   * to compute the vertical position, putting the panel in the wrong place.
+   * The caller sets alignment and margins again after measuring. */
+  gtk_widget_set_margin_start (lock_screen->content_box, 0);
+  gtk_widget_set_margin_end (lock_screen->content_box, 0);
+  gtk_widget_set_margin_top (lock_screen->content_box, 0);
+  gtk_widget_set_margin_bottom (lock_screen->content_box, 0);
+  gtk_widget_set_halign (lock_screen->content_box, GTK_ALIGN_FILL);
+  gtk_widget_set_valign (lock_screen->content_box, GTK_ALIGN_FILL);
 
   /* Drop the minimum width pinned by a previous call, otherwise it would keep
    * reporting the old width and a long message could never shrink back after
@@ -623,10 +662,87 @@ time_out_lock_screen_fit_height (TimeOutLockScreen *lock_screen)
    * floor in case the row of buttons is the tallest thing in the box. */
   gtk_widget_get_preferred_height_for_width (lock_screen->content_box, width,
                                              &min_height, &natural_height);
-  height = MAX (natural_height, min_height);
 
-  /* gtk_window_resize() asserts on a non-positive height, so clamp. */
-  height = MAX (height, 1);
+  /* gtk_window_resize() asserts on a non-positive height, so never report 0. */
+  *width_out = width;
+  *height_out = MAX (MAX (natural_height, min_height), 1);
+}
+
+/* Put the content panel at the configured position inside a monitor-sized
+ * window, i.e. when a full-screen picture is the background.
+ *
+ * The window cannot be moved here - covering the monitor is the point - so the
+ * panel moves instead. START alignment plus margins gives it an exact top-left
+ * corner: with CENTER alignment the resulting shift would be half the
+ * difference between the two margins, which is harder to reason about and would
+ * have needed doubled values. */
+static void
+time_out_lock_screen_place_content_in_monitor (TimeOutLockScreen  *lock_screen,
+                                               const GdkRectangle *monitor)
+{
+  gint width, height;
+  gint x, y;
+
+  time_out_lock_screen_measure_content (lock_screen, &width, &height);
+  time_out_lock_screen_content_position (lock_screen, monitor, width, height,
+                                         &x, &y);
+
+  gtk_widget_set_halign (lock_screen->content_box, GTK_ALIGN_START);
+  gtk_widget_set_valign (lock_screen->content_box, GTK_ALIGN_START);
+  gtk_widget_set_margin_start (lock_screen->content_box, x - monitor->x);
+  gtk_widget_set_margin_top (lock_screen->content_box, y - monitor->y);
+  gtk_widget_set_margin_end (lock_screen->content_box, 0);
+  gtk_widget_set_margin_bottom (lock_screen->content_box, 0);
+}
+
+/* Re-position the panel over the full-screen picture. Called again after the
+ * message text is applied on show: the text changes the measured size, and the
+ * position is expressed through the panel's centre, so a stale placement would
+ * be off by half the difference. */
+static void
+time_out_lock_screen_reposition_image_content (TimeOutLockScreen *lock_screen)
+{
+  GdkDisplay  *display;
+  GdkMonitor  *primary;
+  GdkRectangle geometry;
+
+  display = gdk_display_get_default ();
+  if (display == NULL)
+    return;
+
+  primary = gdk_display_get_primary_monitor (display);
+  if (primary == NULL)
+    return;
+
+  gdk_monitor_get_geometry (primary, &geometry);
+  time_out_lock_screen_place_content_in_monitor (lock_screen, &geometry);
+}
+
+/* Size the small window from its content.
+ *
+ * Height is fully content-driven. Width starts at 360 and grows when the
+ * message needs it: a user-defined message can be a whole sentence, and
+ * wrapping it into a narrow column made the window tall and awkward. Width is
+ * capped so a very long paragraph still wraps instead of turning the window
+ * into a full-screen bar, and the cap also keeps the layout sane on a small
+ * monitor.
+ *
+ * Height must be measured *at the chosen width*, not taken from the plain
+ * minimum requisition. The message label wraps, so the box is height-for-width:
+ * measured at its narrowest width it wants more height than it does once it is
+ * as wide as the window really is. Asking for the minimum height therefore
+ * over-sized the window, and the expanding spacer above the button row quietly
+ * swallowed the difference -- that was the large blank band between the
+ * progress bar and the buttons.
+ *
+ * Called both before centering and again after the message label is
+ * (re)applied on show, so late text is never clipped. */
+static void
+time_out_lock_screen_fit_height (TimeOutLockScreen *lock_screen)
+{
+  gint width, height;
+
+  time_out_lock_screen_measure_content (lock_screen, &width, &height);
 
   gtk_window_set_default_size (GTK_WINDOW (lock_screen->window), width, height);
   gtk_window_resize (GTK_WINDOW (lock_screen->window), width, height);
@@ -751,7 +867,11 @@ time_out_lock_screen_place_window (TimeOutLockScreen *lock_screen)
     {
       /* Restore the normal small-window layout (a previous break may have
        * been full-screen in image mode), then place it by the centre offset
-       * the settings dialog configures. */
+       * the settings dialog configures. The margins belong to the full-screen
+       * layout, where they *are* the position; leaving them set here would
+       * inset the panel inside a window that was already sized to it. */
+      gtk_widget_set_margin_start (lock_screen->content_box, 0);
+      gtk_widget_set_margin_top (lock_screen->content_box, 0);
       gtk_widget_set_halign (lock_screen->content_box, GTK_ALIGN_FILL);
       gtk_widget_set_valign (lock_screen->content_box, GTK_ALIGN_FILL);
       time_out_lock_screen_fit_height (lock_screen);
@@ -771,13 +891,15 @@ time_out_lock_screen_place_window (TimeOutLockScreen *lock_screen)
       return;
     }
 
-  /* Main window covers the primary monitor, with content centered on it. */
+  /* Main window covers the primary monitor, with the content panel placed by
+   * the configured position. The window itself cannot move - covering the whole
+   * monitor is the point of the image action - so the percentage moves the
+   * panel inside it instead. */
   gdk_monitor_get_geometry (primary, &geometry);
   gtk_window_move (GTK_WINDOW (lock_screen->window), geometry.x, geometry.y);
   gtk_window_resize (GTK_WINDOW (lock_screen->window),
                      geometry.width, geometry.height);
-  gtk_widget_set_halign (lock_screen->content_box, GTK_ALIGN_CENTER);
-  gtk_widget_set_valign (lock_screen->content_box, GTK_ALIGN_CENTER);
+  time_out_lock_screen_place_content_in_monitor (lock_screen, &geometry);
 
   /* One extra image-only window for every other monitor. Each is sized to
    * that monitor so the same image fills each screen completely. */
@@ -909,12 +1031,18 @@ time_out_lock_screen_show (TimeOutLockScreen *lock_screen, gint max_sec)
   /* If the message label only became visible now, the window was sized
    * without it. Grow the window so the text is never clipped, then re-apply
    * the position: the target is the window's centre, so a height change without
-   * a re-place would shift where the window actually sits. */
+   * a re-place would shift where the window actually sits.
+   *
+   * The same applies to the image layout, where the window is the monitor and
+   * the panel inside it is what moved: a taller panel changes where its centre
+   * lands, so the panel has to be placed again. */
   if (!lock_screen->image_fullscreen)
     {
       time_out_lock_screen_fit_height (lock_screen);
       time_out_lock_screen_move_anchored (lock_screen);
     }
+  else
+    time_out_lock_screen_reposition_image_content (lock_screen);
 
   /* Grab keyboard. Remember whether we actually hold it so hide()/finalize()
    * never release a grab that belongs to another program. */
@@ -1145,6 +1273,12 @@ time_out_lock_screen_show_preview (TimeOutLockScreen *lock_screen,
        * pixels below where it was asked to be. */
       time_out_lock_screen_move_anchored (lock_screen);
     }
+  else
+    {
+      /* Full-screen preview: the window is the monitor, so it is the panel
+       * inside it that has to be placed again after the text arrived. */
+      time_out_lock_screen_reposition_image_content (lock_screen);
+    }
 
   /* Click or key press anywhere on the preview dismisses it. */
   lock_screen->preview_click_handler = g_signal_connect (
@@ -1338,10 +1472,16 @@ time_out_lock_screen_set_window_position (TimeOutLockScreen *lock_screen,
   lock_screen->window_y = y;
 
   /* If a break is already on screen, move it at once. The common path applies
-   * the position before show(), so this is only for live configuration. */
-  if (gtk_widget_get_visible (lock_screen->window) &&
-      !lock_screen->image_fullscreen)
-    time_out_lock_screen_move_anchored (lock_screen);
+   * the position before show(), so this is only for real-time configuration:
+   * dragging the position spin buttons while the full-screen preview is up
+   * should move the panel, not wait for the next preview. */
+  if (gtk_widget_get_visible (lock_screen->window))
+    {
+      if (lock_screen->image_fullscreen)
+        time_out_lock_screen_reposition_image_content (lock_screen);
+      else
+        time_out_lock_screen_move_anchored (lock_screen);
+    }
 }
 
 static void

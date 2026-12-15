@@ -71,10 +71,11 @@ void               time_out_lock_screen_set_message_text    (TimeOutLockScreen *
  * both built-in and user-supplied messages, including multi-line ones. */
 void               time_out_lock_screen_set_message_font    (TimeOutLockScreen *lock_screen,
                                                              const gchar       *font_name);
-/* Place the small break window by a percentage of the active monitor. The
- * values are percentages, not pixels, so the same setting means the same place
- * on any screen size. Both axes are measured from the *centre* of the screen
- * and describe where the *centre* of the window goes; 100% is half a screen:
+/* Place the break window - or, in full-screen image mode, the message panel
+ * inside it - by a percentage of the active monitor. The values are
+ * percentages, not pixels, so the same setting means the same place on any
+ * screen size. Both axes are measured from the *centre* of the screen and
+ * describe where the *centre* of the window goes; 100% is half a screen:
  *
  *   X:  -100 = left edge,   -50 = middle of the left half,   0 = centre,
  *        +50 = middle of the right half, +100 = right edge
@@ -86,7 +87,11 @@ void               time_out_lock_screen_set_message_font    (TimeOutLockScreen *
  * ("upper right") and the opposite of GTK's own y axis. The result is clamped
  * so the window never leaves the monitor: at +-100 the window sits flush
  * against the edge rather than hanging half off it.
- * Ignored in full-screen image mode. */
+ *
+ * The meaning does not change with the break action. When the action paints a
+ * full-screen picture the window has to cover the monitor and cannot move, so
+ * the same percentages move the message panel over the picture instead: +50,+50
+ * puts it in the middle of the upper right in both layouts. */
 void               time_out_lock_screen_set_window_position (TimeOutLockScreen *lock_screen,
                                                              gint               x,
                                                              gint               y);

@@ -1,7 +1,8 @@
 2.2.2 (2026-12-15)
 =====
 The break window position is expressed as a percentage of the screen instead of
-a pixel offset, and the Y axis now counts upwards.
+a pixel offset, the Y axis now counts upwards, and it applies to the image
+action as well.
 
 Pixels do not survive a change of screen. A stored +480 is "the middle of the
 right half" on a 1920px monitor and a quarter of the way in on a 3840px one, so
@@ -15,12 +16,26 @@ Y was positive-down, which meant the natural way to describe a position ("upper
 right") required a minus sign. It is positive-up now, matching X's positive-right
 and matching how people actually say it.
 
+The position was ignored entirely when the break action showed pictures. That
+layout makes the window cover the whole monitor, and the content panel inside it
+was hard-coded to CENTER - so anyone using the picture action saw the message in
+the middle of the screen whatever the position said. The percentages now place
+the panel over the picture, which means the same number means the same place in
+both layouts: +50,+50 is the middle of the upper right whether the panel is the
+whole window or floats on a photo.
+
+Placing it exposed a measurement bug worth recording. The panel is
+height-for-width, and the previous placement had left START alignment plus
+margins behind, which narrows the width the box is measured at; measuring
+without clearing them first reported 646px of height for a 212px panel, and the
+wrong height was then used to compute the vertical position. The layout is reset
+to neutral before every measurement now.
+
 The percentage is measured against half the monitor, not against the slack the
-window has to move in, so +50 is the exact centre of a half regardless of how
-wide the message makes the window. The trade-off is at the extremes: at -100 the
-window's *centre* would sit on the screen edge, leaving half of it outside, so
-the clamp parks it flush against the edge instead. Everything between -99 and +99
-keeps its literal meaning.
+window has to move in. The latter would make +-100 mean "flush with the edge" for
+any window size, but +50 would then not be the middle of a half - and it would
+drift whenever the message length changed the window width. Literal half-screen
+wins; the clamp covers the extremes.
 
 The rc keys are new again (chronoguard-break-position-x/y). Reusing the pixel
 keys would have read a stored 480 as 480 percent and clamped every window to a
@@ -29,12 +44,12 @@ corner on upgrade. Both older generations are converted once, at load time: the
 screen/200, with Y's sign flipped. Nothing is converted twice, because writing
 the new key makes the migration branch unreachable.
 
-The spin buttons now run -100..100 with a step of 5 and a "%" after each field.
-Any whole number can still be typed in.
-
 The window is also re-placed after the post-map height measurement. The target
 is the window's centre, so a window that grew by 12px after being positioned sat
-6px below where it was asked to be; re-running the placement closes that gap.
+6px below where it was asked to be.
+
+The spin buttons now run -100..100 with a step of 5 and a "%" after each field.
+Any whole number can still be typed in.
 
 
 2.2.1 (2026-12-15)
