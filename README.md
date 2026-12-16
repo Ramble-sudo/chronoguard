@@ -247,15 +247,16 @@ ChronoGuard 既可以下载现成的二进制包用系统包管理器本地安�
 
 ### 0. 二进制包本地安装（推荐，不用编译）
 
-`dist/` 与 GitHub Release 提供按发行版构建好的包，用系统包管理器直接安装
-（Ubuntu 24.04 的包由 `.github/workflows/packages.yml` 在 CI 中构建，可从
-Release 附件获取）：
+`dist/` 与 [GitHub Release](https://github.com/Ramble-sudo/chronoguard/releases/tag/v2.2.3)
+提供按发行版构建好的包，用系统包管理器直接安装（Release 里同时附有各包的
+`SHA256SUMS.*`，可用于校验下载）：
 
 | 发行版 | 文件 | 安装命令 |
 |---|---|---|
 | Arch Linux | `dist/arch/chronoguard-2.2.3-1-x86_64.pkg.tar.zst` | `sudo pacman -U chronoguard-2.2.3-1-x86_64.pkg.tar.zst` |
 | Debian 12 bookworm | `dist/deb/chronoguard_2.2.3-1_debian12_bookworm_amd64.deb` | `sudo apt install ./chronoguard_2.2.3-1_debian12_bookworm_amd64.deb` |
 | Debian 13 trixie | `dist/deb/chronoguard_2.2.3-1_debian13_trixie_amd64.deb` | `sudo apt install ./chronoguard_2.2.3-1_debian13_trixie_amd64.deb` |
+| Ubuntu 24.04 noble | `chronoguard_2.2.3-1_ubuntu2404_noble_amd64.deb`（Release 附件） | `sudo apt install ./chronoguard_2.2.3-1_ubuntu2404_noble_amd64.deb` |
 
 `apt install ./xxx.deb` 会自动从软件源补齐运行依赖；`pacman -U` 不会自动装
 依赖，缺少的库需先 `sudo pacman -S --needed glib2 gtk3 xfce4-panel libxfce4ui

@@ -558,8 +558,13 @@ dist/deb/chronoguard_2.2.3-1_debian12_bookworm_amd64.deb
 dist/deb/chronoguard_2.2.3-1_debian13_trixie_amd64.deb
 ```
 
-Ubuntu 24.04 的包与其它架构由 CI（`.github/workflows/packages.yml`）按同样流程
-构建并附到 GitHub Release。
+Ubuntu 24.04 的包由 CI（`.github/workflows/packages.yml`）按同样流程构建并附到
+[v2.2.3 Release](https://github.com/Ramble-sudo/chronoguard/releases/tag/v2.2.3)：
+
+```
+chronoguard_2.2.3-1_ubuntu2404_noble_amd64.deb
+SHA256SUMS.arch / SHA256SUMS.debian12_bookworm / SHA256SUMS.debian13_trixie / SHA256SUMS.ubuntu2404_noble
+```
 
 `.deb` 依赖的包名会随发行版变化（例如 trixie 用 `libgtk-3-0t64`），所以必须在
 各自发行版里分别构建，不能把 bookworm 的包直接装到 trixie/Ubuntu 上。没有
