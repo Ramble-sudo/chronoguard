@@ -21,9 +21,13 @@ jobs:
     steps:
       - name: Install tools and dependencies
         run: |
+          # The base-devel image has no meson/ninja/gettext/devtools and does
+          # not install PKGBUILD dependencies by itself.
           pacman -Syu --noconfirm --needed \
-            git curl glib2 gtk3 xfce4-panel libxfce4ui libxfce4util \
-            libayatana-appindicator libnotify libpulse libx11 libxss
+            git curl gcc patch meson ninja gettext devtools \
+            glib2 gtk3 xfce4-panel libxfce4ui libxfce4util \
+            libayatana-appindicator libnotify libpulse libx11 libxss \
+            hicolor-icon-theme
 
       - uses: actions/checkout@v4
 
