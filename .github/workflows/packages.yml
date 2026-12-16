@@ -19,8 +19,11 @@ jobs:
     container:
       image: archlinux:base-devel
     steps:
-      - name: Install tools
-        run: pacman -Syu --noconfirm git curl
+      - name: Install tools and dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git curl glib2 gtk3 xfce4-panel libxfce4ui libxfce4util \
+            libayatana-appindicator libnotify libpulse libx11 libxss
 
       - uses: actions/checkout@v4
 
@@ -31,7 +34,7 @@ jobs:
           useradd -m builder
           cp packaging/aur/PKGBUILD packaging/aur/0001-*.patch "$workdir/"
           chown -R builder:builder "$workdir"
-          su builder -s /bin/bash -c "cd '$workdir' && makepkg -f --noconfirm -d"
+          su builder -s /bin/bash -c "cd '$workdir' && makepkg -f --noconfirm"
 
       - name: Collect artifacts
         run: |
@@ -97,7 +100,7 @@ jobs:
             ver=${ver%_*}
             mv "$f" "out/chronoguard_${ver}_${{ matrix.slug }}_${arch}.deb"
           done
-          sha256sum out/* > out/SHA256SUMS.deb
+          sha256sum out/* > out/SHA256SUMS.${{ matrix.slug }}
 
       - uses: actions/upload-artifact@v4
         with:

@@ -26,6 +26,16 @@ makedepends=(
   'ninja'
   'gettext'
   'patch'
+  'glib2'
+  'gtk3'
+  'xfce4-panel'
+  'libxfce4ui'
+  'libxfce4util'
+  'libayatana-appindicator'
+  'libnotify'
+  'libpulse'
+  'libx11'
+  'libxss'
 )
 optdepends=(
   'mpv: play video during breaks (preferred player)'
@@ -34,13 +44,11 @@ optdepends=(
 )
 options=('!lto')
 
-# 2.2.3 does not have a git tag yet, so the release commit is pinned here.
-# Once a tag exists this can become:
-#   source=("$pkgname-$pkgver.tar.gz::https://github.com/Ramble-sudo/chronoguard/archive/refs/tags/$pkgver.tar.gz")
-_commit=b12375e9c85d4aaf6b036efd42c98a1045043dab
+# Pinned to the sanitized 2.2.3 packaging commit.  Using the commit archive
+_commit=2e0a53e699c1fd5ebebdff1030dfe66871d48d3b
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Ramble-sudo/chronoguard/archive/$_commit.tar.gz"
         '0001-include-locale-h-for-setlocale-and-LC_ALL.patch')
-sha256sums=('aed2a664f5b8ecf498008bb29f03589c4800a40e529b995b454e31272f20ce1b'
+sha256sums=('fb1a97dfeced7bba60682bb4b79bfed21bf08640c99b0782ce905fbaab1dd663'
             '1ac214a24287b33e9f97e5b356e23193b9245eefb4c195be381e4625d409498c')
 
 prepare() {
