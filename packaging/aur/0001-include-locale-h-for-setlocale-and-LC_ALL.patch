@@ -1,0 +1,19 @@
+From: ramble <ramble@users.noreply.github.com>
+Subject: [PATCH] include <locale.h> for setlocale() and LC_ALL
+
+chronoguard.c calls setlocale() and uses LC_ALL, but relies on glibc's
+<libintl.h> pulling in <locale.h> only when __OPTIMIZE__ is defined.
+Builds without optimization (-Dbuildtype=plain, as used by arch-meson and
+some distro builders) therefore fail with implicit declaration errors.
+Include <locale.h> directly.
+
+--- a/panel-plugin/chronoguard.c
++++ b/panel-plugin/chronoguard.c
+@@ -24,6 +24,7 @@
+ #endif
+ 
+ #include <gtk/gtk.h>
++#include <locale.h>
+ #include <signal.h>
+ #include <libxfce4util/libxfce4util.h>
+ #include <libxfce4ui/libxfce4ui.h>

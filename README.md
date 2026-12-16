@@ -240,20 +240,228 @@ ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作�
 
 ## 安装
 
+ChronoGuard 既可以下载现成的二进制包用系统包管理器本地安装，也可以从源码构建。
+安装后都会同时准备两种形态：XFCE 面板插件 `libchronoguard.so`，以及独立托盘
+程序 `chronoguard`（仅当系统装了 AppIndicator 开发包时才会编译）。两者可以只装
+其中一种，也可以同时装。
+
+### 0. 二进制包本地安装（推荐，不用编译）
+
+`dist/` 与 GitHub Release 提供按发行版构建好的包，用系统包管理器直接安装
+（Ubuntu 24.04 的包由 `.github/workflows/packages.yml` 在 CI 中构建，可从
+Release 附件获取）：
+
+| 发行版 | 文件 | 安装命令 |
+|---|---|---|
+| Arch Linux | `dist/arch/chronoguard-2.2.3-1-x86_64.pkg.tar.zst` | `sudo pacman -U chronoguard-2.2.3-1-x86_64.pkg.tar.zst` |
+| Debian 12 bookworm | `dist/deb/chronoguard_2.2.3-1_debian12_bookworm_amd64.deb` | `sudo apt install ./chronoguard_2.2.3-1_debian12_bookworm_amd64.deb` |
+| Debian 13 trixie | `dist/deb/chronoguard_2.2.3-1_debian13_trixie_amd64.deb` | `sudo apt install ./chronoguard_2.2.3-1_debian13_trixie_amd64.deb` |
+
+`apt install ./xxx.deb` 会自动从软件源补齐运行依赖；`pacman -U` 不会自动装
+依赖，缺少的库需先 `sudo pacman -S --needed glib2 gtk3 xfce4-panel libxfce4ui
+libxfce4util libayatana-appindicator libnotify libpulse libx11 libxss
+hicolor-icon-theme`。只有 x86_64 的预编译包，arm64 请按下面的「系统安装」自建。
+
+> Ubuntu 22.04 自带 XFCE 4.16，低于项目要求的 `libxfce4panel ≥ 4.18`，无法
+> 直接安装本包；需要先升级 XFCE 组件，或改用源码自行构建。
+
+安装后重载面板即可在「添加新项」里找到 ChronoGuard：
+
 ```bash
+xfce4-panel -r
+```
+
+卸载：`sudo pacman -R chronoguard` 或 `sudo apt remove chronoguard`。
+
+### 1. 安装依赖
+
+| 依赖 | pkg-config 名称 | 用途 |
+|---|---|---|
+| GLib ≥ 2.66 | `glib-2.0` | 基础数据结构、主循环 |
+| GTK3 ≥ 3.24 | `gtk+-3.0` | 配置窗口、休息窗口 |
+| libxfce4panel ≥ 4.18 | `libxfce4panel-2.0` | 面板插件 ABI（**构建必装**，独立程序运行时不链接） |
+| libxfce4ui ≥ 4.18 | `libxfce4ui-2` | 对话框控件（两种形态都用到） |
+| libxfce4util ≥ 4.18 | `libxfce4util-1.0` | rc 配置读写（两种形态都用到） |
+| meson ≥ 0.54 / ninja / gettext | — | 构建系统与翻译编译 |
+
+可选依赖（缺了仍能编译，只是少对应能力）：
+
+| 依赖 | 缺失后的影响 |
+|---|---|
+| `x11` | 无法扫描窗口，「全屏窗口 / 名单应用」忙碌检测失效；可用 `-Dx11=disabled` 显式关闭 |
+| `xscrnsaver` | 锁屏检测只剩 D-Bus 通道，没有 X11 兜底 |
+| `libnotify` | 提醒到点不弹系统通知（自有对话框仍会弹） |
+| `libpulse` | 无法判断「是否正在出声」 |
+| `ayatana-appindicator3-0.1` 或 `appindicator3-0.1` | **不编译独立托盘程序**；面板插件不受影响 |
+| `mpv` / `vlc` / `ffplay` | 「播放视频」休息动作运行时需要，不是编译依赖 |
+
+各发行版的一条命令（按你的发行版选一条）：
+
+```bash
+# Arch Linux / Manjaro
+sudo pacman -S --needed base-devel meson ninja gettext gtk3 xfce4-panel \
+    libnotify libpulse libx11 libxscrnsaver libayatana-appindicator
+
+# Debian / Ubuntu / Linux Mint（旧系统若没有 Ayatana 包，把最后一项换成 libappindicator3-dev）
+sudo apt install build-essential meson ninja-build gettext \
+    libgtk-3-dev libxfce4panel-2.0-dev libxfce4ui-2-dev libxfce4util-dev \
+    libnotify-dev libpulse-dev libx11-dev libxss-dev libayatana-appindicator3-dev
+
+# Fedora
+sudo dnf install gcc meson ninja-build gettext gtk3-devel xfce4-panel-devel \
+    libxfce4ui-devel libxfce4util-devel libnotify-devel pulseaudio-libs-devel \
+    libX11-devel libXScrnSaver-devel libayatana-appindicator-gtk3-devel
+
+# openSUSE（AppIndicator 开发包名随版本变化，用 zypper se ayatana/appindicator 查；
+# 判定标准是 pkg-config 能找到 ayatana-appindicator3-0.1 或 appindicator3-0.1）
+sudo zypper install gcc meson ninja gettext-tools gtk3-devel xfce4-panel-devel \
+    libxfce4ui-devel libxfce4util-devel libnotify-devel libpulse-devel \
+    libX11-devel libXss-devel
+```
+
+确认 AppIndicator 是否就绪：
+
+```bash
+pkg-config --exists ayatana-appindicator3-0.1 && echo "Ayatana AppIndicator: OK"
+pkg-config --exists appindicator3-0.1 && echo "AppIndicator: OK"
+```
+
+### 2. 系统安装（所有用户）
+
+```bash
+git clone https://github.com/Ramble-sudo/chronoguard.git
+cd chronoguard
 meson setup build
 ninja -C build
 sudo ninja -C build install
 xfce4-panel -r
 ```
 
-之后在 XFCE 面板 →「添加新项」→ 搜索 **ChronoGuard** 即可添加。
+装完在 XFCE 面板 →「添加新项」→ 搜索 **ChronoGuard** 即可添加。
 
-依赖为 GTK3、libxfce4panel-2.0、libxfce4ui-2、libxfce4util-1.0（以及可选的
-X11 / libxscrnsaver，用于锁屏检测的 X11 兜底）。**不装到系统目录也可以**——
-`meson setup --prefix=$HOME/.local build && ninja -C build install` 会装进用户
-目录，不需要 sudo，也不影响系统包。完整的依赖清单、发行版包名、仅用户安装、
-卸载步骤和常见问题见 **[INSTALL.zh_CN.md](INSTALL.zh_CN.md)**。
+> `xfce4-panel -r` 只是在原进程里重载插件，不会改你的面板布局。
+> **不要用 `xfce4-panel -q`**：那会退出面板，若之后启动失败，面板会整个消失。
+
+### 3. 仅当前用户安装（不需要 sudo，推荐）
+
+用单独的 `build-user` 目录，避免和系统安装的 prefix 混在一起：
+
+```bash
+meson setup --prefix="$HOME/.local" build-user
+ninja -C build-user
+ninja -C build-user install
+xfce4-panel -r
+```
+
+安装后的位置：
+
+```
+~/.local/bin/chronoguard
+~/.local/lib/xfce4/panel/plugins/libchronoguard.so
+~/.local/share/xfce4/panel/plugins/chronoguard.desktop
+~/.local/share/locale/<lang>/LC_MESSAGES/chronoguard.mo
+~/.local/share/icons/hicolor/{48x48,scalable}/apps/chronoguard*
+```
+
+`~/.local` 本身就在 XFCE 的默认搜索路径中，一般无需设置 `XDG_DATA_DIRS`。
+如果「添加新项」里搜不到，先确认上面两个 `.so` / `.desktop` 文件都在；
+仍搜不到就退回系统安装（极少数环境只扫系统目录）。
+
+### 4. 验证安装
+
+在折腾配置之前，先用这几条确认两个目标都到位：
+
+```bash
+# 面板插件与独立程序（用户安装的路径）
+ls ~/.local/lib/xfce4/panel/plugins/libchronoguard.so
+ls ~/.local/bin/chronoguard
+
+# 独立程序不应链接 libxfce4panel，插件则应链接
+ldd ~/.local/bin/chronoguard | grep libxfce4panel || echo "独立程序：未链接面板库（预期）"
+
+# 构件目录里也能直接看到两个产物
+ls build-user/panel-plugin/libchronoguard.so build-user/panel-plugin/chronoguard
+```
+
+如果 `chronoguard` 不存在，说明 `meson setup` 时没找到 AppIndicator 开发包。
+装好包后需要重建配置目录：`meson setup --wipe build-user && ninja -C build-user`。
+
+### 5. 运行独立托盘程序
+
+```bash
+chronoguard &                       # 系统安装
+~/.local/bin/chronoguard &          # 用户安装（PATH 里没有 ~/.local/bin 时用绝对路径）
+```
+
+托盘图标显示咖啡杯和到下一次休息的倒计时。要开机自启，在会话的「自启应用」
+里加一条指向 `chronoguard` 的项，或写入 `~/.config/autostart/chronoguard.desktop`：
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=ChronoGuard
+Comment=Eye-friendly break reminders
+Exec=/home/你的用户名/.local/bin/chronoguard
+Icon=chronoguard
+Terminal=false
+X-GNOME-Autostart-enabled=true
+```
+
+系统安装时把 `Exec` 写成 `Exec=chronoguard` 即可。GNOME 需要安装
+AppIndicator/GNOME Shell 扩展才会显示托盘图标；XFCE 原生支持，KDE / MATE /
+Budgie 大多原生支持。Wayland 会话下程序可以运行，但依赖 X11 的忙碌检测
+（全屏窗口、名单应用）会失效，建议构建时加 `-Dx11=disabled`。
+
+两种形态的配置文件互相隔离，可以同时运行：
+
+| 形态 | 配置文件 |
+|---|---|
+| 面板插件 | `~/.config/xfce4/panel/chronoguard-N.rc` |
+| 独立程序 | `~/.config/chronoguard/chronoguard.rc` |
+
+更完整的运行形态说明见[独立托盘程序](#独立托盘程序)。
+
+### 6. 构建选项与更新
+
+```bash
+meson configure build                # 列出全部选项
+meson setup build --buildtype=release  # 发布构建（默认 debugoptimized）
+meson setup build -Dx11=disabled     # Wayland 环境显式关闭 X11 扫描
+```
+
+项目自定义选项只有 `-Dx11`（`auto` / `enabled` / `disabled`）；AppIndicator
+是自动探测的，没有开关。更新代码后不必重新 `meson setup`：
+
+```bash
+git pull
+ninja -C build && sudo ninja -C build install
+xfce4-panel -r                       # 面板版必须重启面板才会加载到新 .so
+pkill -x chronoguard && chronoguard &  # 独立版重启进程才会用到新二进制
+```
+
+用户安装去掉 `sudo`，并把 `build` 换成 `build-user`。
+
+### 7. 卸载
+
+```bash
+sudo ninja -C build uninstall        # 系统安装；卸载前先 xfce4-panel -r
+ninja -C build-user uninstall        # 用户安装
+```
+
+两种形态都**不会**随卸载删除配置。要彻底清理，手动删除上表中的 rc 文件。
+如果只想要面板插件、不想要独立程序，删掉 `chronoguard` 可执行文件即可，
+反之亦然；两者没有运行时依赖。
+
+也可以直接用发行版包管理器安装。仓库附带了打包脚手架：
+
+- **Arch Linux**：`packaging/aur/` 里是可直接提交到 AUR 的 `PKGBUILD`、`.SRCINFO`
+  与补丁；发布后用 `yay -S chronoguard` 或 `paru -S chronoguard` 安装。
+- **Debian / Ubuntu**：根目录的 `debian/` 是标准 debhelper 配置，装好
+  `Build-Depends` 后执行 `dpkg-buildpackage -us -uc -b` 即可得到包含插件与独立
+  程序的 `.deb`。
+
+详细的依赖说明、逐项排错、共存说明和两种打包方式的构建步骤见
+**[INSTALL.zh_CN.md](INSTALL.zh_CN.md)**。
 
 ## 独立托盘程序
 

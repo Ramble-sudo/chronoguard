@@ -1,0 +1,7 @@
+usr/bin/chronoguard
+usr/lib/*/xfce4/panel/plugins/libchronoguard.so
+usr/share/xfce4/panel/plugins/chronoguard.desktop
+usr/share/icons/hicolor/48x48/apps/chronoguard.png
+usr/share/icons/hicolor/scalable/apps/chronoguard.svg
+usr/share/icons/hicolor/scalable/apps/chronoguard-break.svg
+usr/share/locale/*/LC_MESSAGES/chronoguard.mo

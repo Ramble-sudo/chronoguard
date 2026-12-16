@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+# -Dx11=enabled keeps the X11 window scanning (fullscreen / listed apps busy
+# detection) in the package instead of silently downgrading it to auto.
+override_dh_auto_configure:
+	dh_auto_configure -- -Dx11=enabled
+
+# debhelper compat 13 installs into debian/chronoguard/ for a single binary
+# package, while dh_install only looks in the current directory and
+# debian/tmp. Install into debian/tmp so the explicit file list in
+# debian/install (with the multiarch plugin wildcard) is honoured.
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/tmp

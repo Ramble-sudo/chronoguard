@@ -1,0 +1,69 @@
+# Maintainer: ramble <ramble@users.noreply.github.com>
+
+pkgname=chronoguard
+pkgver=2.2.3
+pkgrel=1
+pkgdesc="Eye-friendly timed break reminders and event alarms (Xfce panel plugin + standalone tray app)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Ramble-sudo/chronoguard"
+license=('GPL-2.0-or-later')
+depends=(
+  'glib2'
+  'gtk3'
+  'xfce4-panel'
+  'libxfce4ui'
+  'libxfce4util'
+  'libayatana-appindicator'
+  'libnotify'
+  'libpulse'
+  'libx11'
+  'libxss'
+  'hicolor-icon-theme'
+)
+makedepends=(
+  'gcc'
+  'meson'
+  'ninja'
+  'gettext'
+  'patch'
+)
+optdepends=(
+  'mpv: play video during breaks (preferred player)'
+  'vlc: alternative video player for breaks'
+  'ffmpeg: ffplay fallback for video breaks'
+)
+options=('!lto')
+
+# 2.2.3 does not have a git tag yet, so the release commit is pinned here.
+# Once a tag exists this can become:
+#   source=("$pkgname-$pkgver.tar.gz::https://github.com/Ramble-sudo/chronoguard/archive/refs/tags/$pkgver.tar.gz")
+_commit=b12375e9c85d4aaf6b036efd42c98a1045043dab
+source=("$pkgname-$pkgver.tar.gz::https://github.com/Ramble-sudo/chronoguard/archive/$_commit.tar.gz"
+        '0001-include-locale-h-for-setlocale-and-LC_ALL.patch')
+sha256sums=('aed2a664f5b8ecf498008bb29f03589c4800a40e529b995b454e31272f20ce1b'
+            '1ac214a24287b33e9f97e5b356e23193b9245eefb4c195be381e4625d409498c')
+
+prepare() {
+  cd "$srcdir/chronoguard-$_commit"
+  # arch-meson builds with -Dbuildtype=plain (no __OPTIMIZE__), which exposes
+  # a missing <locale.h> include for setlocale()/LC_ALL in chronoguard.c.
+  # Later upstream tarballs already contain the include; skip the patch then.
+  if ! grep -q '^#include <locale.h>' panel-plugin/chronoguard.c; then
+    patch -Np1 -i "$srcdir/0001-include-locale-h-for-setlocale-and-LC_ALL.patch"
+  fi
+}
+
+build() {
+  cd "$srcdir/chronoguard-$_commit"
+  arch-meson . build -Dx11=enabled
+  meson compile -C build
+}
+
+package() {
+  cd "$srcdir/chronoguard-$_commit"
+  DESTDIR="$pkgdir" meson install -C build --no-rebuild
+
+  install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 NEWS "$pkgdir/usr/share/doc/$pkgname/NEWS"
+}

@@ -1,0 +1,51 @@
+Source: chronoguard
+Section: x11
+Priority: optional
+Maintainer: ramble <ramble@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ gettext,
+ libayatana-appindicator3-dev | libappindicator3-dev,
+ libglib2.0-dev (>= 2.66.0),
+ libgtk-3-dev (>= 3.24.0),
+ libnotify-dev,
+ libpulse-dev (>= 0.9.0),
+ libx11-dev (>= 2:1.6.7),
+ libxfce4panel-2.0-dev (>= 4.18.0),
+ libxfce4ui-2-dev (>= 4.18.0),
+ libxfce4util-dev (>= 4.18.0),
+ libxss-dev,
+ meson (>= 0.54.0),
+ ninja-build,
+ pkgconf | pkg-config,
+Standards-Version: 4.7.0
+Homepage: https://github.com/Ramble-sudo/chronoguard
+Vcs-Git: https://github.com/Ramble-sudo/chronoguard.git
+Vcs-Browser: https://github.com/Ramble-sudo/chronoguard
+Rules-Requires-Root: no
+
+Package: chronoguard
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+ xfce4-panel,
+Description: eye-friendly timed break reminders and event alarms
+ ChronoGuard reminds you to take regular breaks to protect your eyes and can
+ also act as a timer that reminds you of events at a specified time.
+ .
+ It is built from one shared core and installed in two forms: an Xfce panel
+ plugin (libchronoguard.so) and a standalone system-tray executable
+ (chronoguard) that works on any desktop providing AppIndicator /
+ StatusNotifierItem. The two can be installed and run side by side, each with
+ its own configuration file.
+ .
+ Features include idle detection, pre-break warnings, strict mode, break
+ actions (message window, screensaver, image slideshow, video playback, or
+ nothing but a command), custom message groups, and a full alarm engine with
+ countdown, fixed-time, interval, and calendar schedules.
+Recommends:
+ mpv | vlc | ffmpeg,
+ gnome-shell-extension-appindicator
+Suggests:
+ xfce4-screensaver

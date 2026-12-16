@@ -1,0 +1,129 @@
+name: Build packages
+
+# Builds installable packages for every supported distribution and attaches
+# them to the GitHub release when a tag like v2.2.3 is pushed. They can also
+# be downloaded from the Actions run page (Artifacts) for manual testing.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  arch:
+    name: Arch Linux (.pkg.tar.zst)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install tools
+        run: pacman -Syu --noconfirm git curl
+
+      - uses: actions/checkout@v4
+
+      - name: Build package
+        run: |
+          # makepkg refuses to run as root; use the unprivileged build user.
+          workdir=$(pwd)
+          useradd -m builder
+          cp packaging/aur/PKGBUILD packaging/aur/0001-*.patch "$workdir/"
+          chown -R builder:builder "$workdir"
+          su builder -s /bin/bash -c "cd '$workdir' && makepkg -f --noconfirm -d"
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          cp chronoguard-*.pkg.tar.zst out/
+          rm -f out/*-debug-*.pkg.tar.zst
+          sha256sum out/* > out/SHA256SUMS.arch
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-packages
+          path: out/*
+
+  deb:
+    name: ${{ matrix.label }} (.deb)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            label: Debian 12 bookworm
+            slug: debian12_bookworm
+          - image: debian:13
+            label: Debian 13 trixie
+            slug: debian13_trixie
+          - image: ubuntu:24.04
+            label: Ubuntu 24.04 noble
+            slug: ubuntu2404_noble
+          # Ubuntu 22.04 ships XFCE 4.16 while meson.build requires >= 4.18,
+          # so jammy cannot build ChronoGuard without a backport.
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential debhelper gettext pkg-config meson ninja-build \
+            libglib2.0-dev libgtk-3-dev libxfce4panel-2.0-dev \
+            libxfce4ui-2-dev libxfce4util-dev libayatana-appindicator3-dev \
+            libnotify-dev libpulse-dev libx11-dev libxss-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Build package
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          dpkg-buildpackage -us -uc -b
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          cp ../chronoguard_*.deb out/
+          rm -f out/*-dbgsym_*.deb
+          # Rename with distribution + architecture so all three .deb files can
+          # sit in one release without clashing.
+          for f in out/chronoguard_*.deb; do
+            base=$(basename "$f" .deb)
+            arch=${base##*_}
+            ver=${base#chronoguard_}
+            ver=${ver%_*}
+            mv "$f" "out/chronoguard_${ver}_${{ matrix.slug }}_${arch}.deb"
+          done
+          sha256sum out/* > out/SHA256SUMS.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.slug }}
+          path: out/*
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [arch, deb]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List files
+        run: ls -l dist
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "ChronoGuard $GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag

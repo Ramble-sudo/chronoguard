@@ -2,7 +2,7 @@
 # diagnose-pause.sh — 定位「倒计时为什么暂停」
 #
 # 用法：
-#   sh tools/diagnose-pause.sh
+#   sh tools/diagnose-pause.sh   # 在仓库根目录执行
 #
 # 它会先编译一个诊断程序（复用插件自己的检测代码），然后每秒打印一次
 # 所有可能的暂停来源。运行后请离开键盘，等到你观察到「应该暂停但没暂停」

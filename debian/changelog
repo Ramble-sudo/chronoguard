@@ -1,0 +1,10 @@
+chronoguard (2.2.3-1) unstable; urgency=medium
+
+  * Release 2.2.3: add a standalone tray executable sharing the panel plugin core.
+  * Break window position is stored as a percentage of the half-screen
+    (2.2.2), and every preview now rehearses the real break action (2.2.1).
+  * Package both the Xfce panel plugin and the standalone AppIndicator
+    program; the standalone binary is optional at build time when no
+    appindicator development package is available.
+
+ -- ramble <ramble@users.noreply.github.com>  Wed, 16 Dec 2026 11:36:11 +0800

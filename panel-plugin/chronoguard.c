@@ -24,6 +24,7 @@
 #endif
 
 #include <gtk/gtk.h>
+#include <locale.h>
 #include <signal.h>
 #include <libxfce4util/libxfce4util.h>
 #include <libxfce4ui/libxfce4ui.h>
