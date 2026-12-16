@@ -1,10 +1,17 @@
 # ChronoGuard
 
-**护眼定时休息 + 事件定时提醒** —— 一个轻量级的 XFCE 面板插件。
+**护眼定时休息 + 事件定时提醒** —— 轻量级，既能作为 XFCE 面板插件，也能作为独立托盘程序。
 
-当前版本：**2.2.2**（变更历史见 [`NEWS`](NEWS)，中文详细说明见 [`CHANGELOG-2.2.2.zh_CN.md`](CHANGELOG-2.2.2.zh_CN.md)，上一版见 [`CHANGELOG-2.2.1.zh_CN.md`](CHANGELOG-2.2.1.zh_CN.md)）
+当前版本：**2.2.3**（变更历史见 [`NEWS`](NEWS)，中文详细说明见 [`CHANGELOG-2.2.3.zh_CN.md`](CHANGELOG-2.2.3.zh_CN.md)，上一版见 [`CHANGELOG-2.2.2.zh_CN.md`](CHANGELOG-2.2.2.zh_CN.md)）
 
-ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作为定时器在指定时刻提醒你处理事件。它占用资源极小，原生集成到 XFCE 面板，不依赖 Electron 等重型运行时。
+ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作为定时器在指定时刻提醒你处理事件。它占用资源极小，不依赖 Electron 等重型运行时。
+
+从 2.2.3 起提供**两种运行形态**，共用同一套核心代码：
+
+- **XFCE 面板插件**（`libchronoguard.so`）：原生集成到面板，右键菜单操作。
+- **独立托盘程序**（`chronoguard` 可执行文件）：不依赖 XFCE 面板，通过系统托盘图标运行，可用于任何提供 AppIndicator / StatusNotifier 的 Linux 桌面（XFCE、GNOME、KDE、MATE 等）。
+
+两者可同时安装、互不影响，各自使用独立的配置文件。详见[独立程序](#独立托盘程序)。
 
 ## 来源与授权
 
@@ -248,9 +255,49 @@ X11 / libxscrnsaver，用于锁屏检测的 X11 兜底）。**不装到系统目
 目录，不需要 sudo，也不影响系统包。完整的依赖清单、发行版包名、仅用户安装、
 卸载步骤和常见问题见 **[INSTALL.zh_CN.md](INSTALL.zh_CN.md)**。
 
+## 独立托盘程序
+
+`ninja` 会同时构建两个目标：面板插件 `libchronoguard.so` 和独立可执行程序
+`chronoguard`（安装到 `~/.local/bin/chronoguard` 或系统的 `bindir`）。
+
+```bash
+# 开机自启：把下面这行加进会话自启，或用你的桌面提供的「自启应用」设置
+chronoguard &
+```
+
+独立程序不依赖 XFCE 面板，只要桌面提供 **AppIndicator / StatusNotifierItem**
+协议即可（XFCE、GNOME 需装 appindicator 扩展、KDE、MATE、Budgie 等大多数现代
+Linux 桌面都支持）。构建时需要 `ayatana-appindicator3-0.1` 或 `appindicator3-0.1`；
+若两者都没有，meson 会跳过独立程序，只构建面板插件，不影响面板版。
+
+**运行形态**
+
+- 托盘图标显示咖啡杯，并在标签上实时显示到下一次休息的倒计时。
+- 右键菜单与面板插件一致：启用开关、立即休息、添加提醒、重置计时，外加
+  「设置 / 关于 / 退出」。
+- 休息动作、图片轮播、视频播放、锁屏、忙碌检测等**全部与面板版共用同一份
+  代码**，行为完全相同。
+
+**与面板插件并存且互不干扰**
+
+| | 面板插件 | 独立程序 |
+|---|---|---|
+| 可执行文件 | `libchronoguard.so`（面板加载） | `chronoguard` |
+| 配置文件 | `~/.config/xfce4/panel/chronoguard-N.rc` | `~/.config/chronoguard/chronoguard.rc` |
+| 宿主 | XFCE 面板 | 系统托盘 |
+
+两者各自读写自己的配置，可以同时运行。若你从面板版迁移到独立版，需要在
+独立版的「设置」里重新填一遍（或从面板 rc 复制对应键值到 `~/.config/chronoguard/chronoguard.rc`）。
+
+**架构**：`chronoguard.c` 及所有业务模块（计时、休息、提醒、图片、视频、检测）
+是两个目标共用的同一份源码。差异只在「宿主适配层」：
+`chronoguard-host-xfce.c` 把调用转发给 `xfce_panel_plugin_*`，
+`chronoguard-host-tray.c` 则用 AppIndicator 实现同样的接口。未来要支持新的
+桌面或操作系统，只需再写一个宿主适配文件，业务逻辑一行都不用改。
+
 ## 配置
 
-所有设置保存在 XFCE 面板插件配置中，键名以 `chronoguard-` 开头。主要项：
+两种形态使用各自的配置文件（见上表），键名相同，以 `chronoguard-` 开头。主要项：
 
 | 配置键 | 说明 |
 |---|---|

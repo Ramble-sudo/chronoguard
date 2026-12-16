@@ -20,7 +20,8 @@
  */
 
 #include <gtk/gtk.h>
-#include <libxfce4panel/libxfce4panel.h>
+/* libxfce4panel.h was included here historically but no API from it is used;
+ * dropping it lets this file compile in the standalone build too. */
 
 #if defined (GDK_WINDOWING_X11) && defined (HAVE_LIBX11)
 #include <gdk/gdkx.h>

@@ -27,9 +27,15 @@
 #include <signal.h>
 #include <libxfce4util/libxfce4util.h>
 #include <libxfce4ui/libxfce4ui.h>
+/* The panel header is only available in the .so build. The standalone build
+ * uses the host abstraction instead, so neither libxfce4panel nor its types
+ * leak into the shared business code. */
+#ifndef CHRONOGUARD_STANDALONE
 #include <libxfce4panel/libxfce4panel.h>
+#endif
 
 #include "chronoguard.h"
+#include "chronoguard-host.h"
 #include "chronoguard-countdown.h"
 #include "chronoguard-lock-screen.h"
 #include "chronoguard-idle.h"
@@ -156,7 +162,7 @@
 /* Plugin structure */
 struct _TimeOutPlugin
 {
-  XfcePanelPlugin   *plugin;
+  ChronoGuardHost    host;
   GtkWidget         *settings_dialog;
 
   /* Right-click menu items, kept so language changes can relabel them */
@@ -284,22 +290,22 @@ static gboolean       time_out_reminder_update_tick               (gpointer     
 static void           time_out_refresh_reminder_display           (TimeOutPlugin     *time_out);
 static void           time_out_add_reminder                       (GtkMenuItem       *item,
                                                                    TimeOutPlugin     *time_out);
-static void           time_out_construct                          (XfcePanelPlugin   *plugin);
-static TimeOutPlugin *time_out_new                                (XfcePanelPlugin   *plugin);
-static void           time_out_free                               (XfcePanelPlugin   *plugin,
+static void           time_out_construct                          (ChronoGuardHost    plugin);
+static TimeOutPlugin *time_out_new                                (ChronoGuardHost    plugin);
+static void           time_out_free                               (ChronoGuardHost    plugin,
                                                                    TimeOutPlugin     *time_out);
-static gboolean       time_out_size_changed                       (XfcePanelPlugin   *plugin,
+static gboolean       time_out_size_changed                       (ChronoGuardHost    plugin,
                                                                    gint               size,
                                                                    TimeOutPlugin     *time_out);
-static void           time_out_mode_changed                       (XfcePanelPlugin   *plugin,
-                                                                   XfcePanelPluginMode mode,
+static void           time_out_mode_changed                       (ChronoGuardHost    plugin,
+                                                                   gint mode,
                                                                    TimeOutPlugin     *time_out);
-static void           time_out_about                              (XfcePanelPlugin   *plugin);
+static void           time_out_about                              (ChronoGuardHost    plugin);
 static GtkWidget*     time_out_wrap_tab                            (GtkWidget         *page);
-static void           time_out_configure                          (XfcePanelPlugin   *plugin,
+static void           time_out_configure                          (ChronoGuardHost    plugin,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_build_message_frame                (GtkWidget         *page,
-                                                                   XfcePanelPlugin   *plugin,
+                                                                   ChronoGuardHost    plugin,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_hide_break_countdown_toggled        (GtkToggleButton   *toggle_button,
                                                                    TimeOutPlugin     *time_out);
@@ -356,7 +362,7 @@ static void           time_out_save_settings                      (TimeOutPlugin
 /* Adapter for ChronoGuardSaveFunc: the reminders tab only knows a gpointer, so
  * it cannot call time_out_save_settings() directly. */
 static void           time_out_save_settings_cb                   (gpointer           user_data);
-static void           time_out_save_cb                            (XfcePanelPlugin   *plugin,
+static void           time_out_save_cb                            (ChronoGuardHost    plugin,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_idle_threshold_changed             (GtkSpinButton     *spin_button,
                                                                    TimeOutPlugin     *time_out);
@@ -487,8 +493,11 @@ static void           time_out_persist_runtime_state              (TimeOutPlugin
 
 
 
-/* Register the plugin */
+/* Register the plugin. The standalone build supplies its own main() and calls
+ * chronoguard_core_construct() instead. */
+#ifndef CHRONOGUARD_STANDALONE
 XFCE_PANEL_PLUGIN_REGISTER (time_out_construct);
+#endif
 
 
 
@@ -540,13 +549,13 @@ chronoguard_apply_ui_language (gint lang)
 /* Apply the saved language before any translatable widget is created, so
  * panel labels and the right-click menu also start in the right language. */
 static void
-chronoguard_apply_saved_ui_language (XfcePanelPlugin *plugin)
+chronoguard_apply_saved_ui_language (ChronoGuardHost plugin)
 {
   XfceRc *rc;
   gchar  *filename;
   gint    lang = DEFAULT_UI_LANGUAGE;
 
-  filename = xfce_panel_plugin_save_location (plugin, FALSE);
+  filename = chronoguard_host_config_path (plugin, FALSE);
   if (filename != NULL)
     {
       rc = xfce_rc_simple_open (filename, TRUE);
@@ -642,6 +651,14 @@ time_out_update_panel_time_label (TimeOutPlugin *time_out,
       time_out_label_set_text_if_changed (time_out->time_label, clock_text);
       g_free (clock_text);
     }
+
+  /* In the standalone build the panel label has no visible parent; mirror the
+   * text onto the tray indicator so the countdown is still readable. The Xfce
+   * host provides a no-op implementation. */
+  {
+    const gchar *shown = gtk_label_get_text (GTK_LABEL (time_out->time_label));
+    chronoguard_tray_set_label (shown);
+  }
 }
 
 /* Tooltips are per-widget in GTK, but the panel puts all four children (break
@@ -760,7 +777,7 @@ time_out_reminder_update_tick (gpointer user_data)
 }
 
 static TimeOutPlugin*
-time_out_new (XfcePanelPlugin *plugin)
+time_out_new (ChronoGuardHost plugin)
 {
   TimeOutPlugin *time_out;
   GtkOrientation orientation;
@@ -769,7 +786,7 @@ time_out_new (XfcePanelPlugin *plugin)
   time_out = g_slice_new0 (TimeOutPlugin);
 
   /* Store pointer to the plugin */
-  time_out->plugin = plugin;
+  time_out->host = plugin;
 
   /* Enhanced settings defaults (overridden by load_settings) */
   time_out->idle_detection = DEFAULT_IDLE_DETECTION;
@@ -862,7 +879,7 @@ time_out_new (XfcePanelPlugin *plugin)
   g_signal_connect (G_OBJECT (time_out->lock_countdown), "finish", G_CALLBACK (time_out_lock_countdown_finish), time_out);
 
   /* Get the current orientation */
-  if (xfce_panel_plugin_get_mode (plugin) == XFCE_PANEL_PLUGIN_MODE_HORIZONTAL)
+  if (chronoguard_host_get_mode (plugin) == CHRONOGUARD_HOST_HORIZONTAL)
     orientation = GTK_ORIENTATION_HORIZONTAL;
   else
     orientation = GTK_ORIENTATION_VERTICAL;
@@ -879,7 +896,7 @@ time_out_new (XfcePanelPlugin *plugin)
 
   /* Create break-time icon: a coffee cup conveys "time for a break". */
   time_out->panel_icon = gtk_image_new_from_icon_name ("chronoguard-break", GTK_ICON_SIZE_DIALOG);
-  gtk_image_set_pixel_size (GTK_IMAGE (time_out->panel_icon), xfce_panel_plugin_get_icon_size (time_out->plugin));
+  gtk_image_set_pixel_size (GTK_IMAGE (time_out->panel_icon), chronoguard_host_icon_size (time_out->host));
   gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->panel_icon, TRUE, TRUE, 0);
   gtk_widget_show (time_out->panel_icon);
 
@@ -895,7 +912,7 @@ time_out_new (XfcePanelPlugin *plugin)
    * separable from the break-time (eye) icon next to it. */
   time_out->reminder_icon = gtk_image_new_from_icon_name ("appointment-new", GTK_ICON_SIZE_DIALOG);
   gtk_image_set_pixel_size (GTK_IMAGE (time_out->reminder_icon),
-                            xfce_panel_plugin_get_icon_size (time_out->plugin));
+                            chronoguard_host_icon_size (time_out->host));
   gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->reminder_icon, TRUE, TRUE, 0);
   gtk_widget_set_no_show_all (time_out->reminder_icon, TRUE);
 
@@ -913,7 +930,7 @@ time_out_new (XfcePanelPlugin *plugin)
 
 
 static void
-time_out_free (XfcePanelPlugin *plugin,
+time_out_free (ChronoGuardHost plugin,
                TimeOutPlugin   *time_out)
 {
   /* Cancel any pending pre-break notice */
@@ -1058,7 +1075,7 @@ chronoguard_setup_textdomain (void)
 
 
 static void
-time_out_construct (XfcePanelPlugin *plugin)
+time_out_construct (ChronoGuardHost plugin)
 {
   TimeOutPlugin *time_out;
   GtkWidget     *menu_item;
@@ -1094,19 +1111,19 @@ time_out_construct (XfcePanelPlugin *plugin)
                             time_out->display_reminder && time_out->display_time);
 
   /* Add the event box to the panel */
-  gtk_container_add (GTK_CONTAINER (plugin), time_out->ebox);
+  chronoguard_host_attach (plugin, time_out->ebox);
 
   /* Create menu item for adding a timed reminder */
   menu_item = time_out->menu_add_reminder =
       gtk_menu_item_new_with_label (_("Add reminder..."));
-  xfce_panel_plugin_menu_insert_item (plugin, GTK_MENU_ITEM (menu_item));
+  chronoguard_host_menu_insert (plugin, menu_item);
   gtk_widget_show (GTK_WIDGET (menu_item));
   g_signal_connect (G_OBJECT (menu_item), "activate", G_CALLBACK (time_out_add_reminder), time_out);
 
   /* Create menu item for taking an instant break */
   menu_item = time_out->menu_take_break =
       gtk_menu_item_new_with_label (_("Take a break"));
-  xfce_panel_plugin_menu_insert_item (plugin, GTK_MENU_ITEM (menu_item));
+  chronoguard_host_menu_insert (plugin, menu_item);
   gtk_widget_show (GTK_WIDGET (menu_item));
 
   /* Connect to the menu item to react on break requests */
@@ -1115,7 +1132,7 @@ time_out_construct (XfcePanelPlugin *plugin)
   /* Create menu item for resetting the timer */
   menu_item = time_out->menu_reset_timer =
       gtk_menu_item_new_with_label (_("Reset timer"));
-  xfce_panel_plugin_menu_insert_item (plugin, GTK_MENU_ITEM (menu_item));
+  chronoguard_host_menu_insert (plugin, menu_item);
   gtk_widget_show (GTK_WIDGET (menu_item));
 
   /* Connect to the menu item to react on reset requests */
@@ -1124,7 +1141,7 @@ time_out_construct (XfcePanelPlugin *plugin)
   /* Create menu item for enabling/disabling the countdown */
   menu_item = time_out->menu_enabled =
       gtk_check_menu_item_new_with_label (_("Enabled"));
-  xfce_panel_plugin_menu_insert_item (plugin, GTK_MENU_ITEM (menu_item));
+  chronoguard_host_menu_insert (plugin, menu_item);
   gtk_widget_show (GTK_WIDGET (menu_item));
 
   /* Connect to the check menu item to react on toggle events */
@@ -1146,10 +1163,10 @@ time_out_construct (XfcePanelPlugin *plugin)
   g_signal_connect (G_OBJECT (plugin), "about", G_CALLBACK (time_out_about), NULL);
 
   /* Display the configure menu item */
-  xfce_panel_plugin_menu_show_configure (plugin);
+  chronoguard_host_menu_show_configure (plugin);
 
   /* Display the about menu item */
-  xfce_panel_plugin_menu_show_about (plugin);
+  chronoguard_host_menu_show_about (plugin);
 
 
 
@@ -1163,7 +1180,7 @@ time_out_construct (XfcePanelPlugin *plugin)
       if (time_out->persist_state)
         {
           XfceRc *rc;
-          gchar  *filename = xfce_panel_plugin_save_location (plugin, FALSE);
+          gchar  *filename = chronoguard_host_config_path (plugin, FALSE);
           if (G_LIKELY (filename != NULL))
             {
               rc = xfce_rc_simple_open (filename, TRUE);
@@ -1200,6 +1217,93 @@ time_out_construct (XfcePanelPlugin *plugin)
                                                     time_out);
     }
   time_out_refresh_reminder_display (time_out);
+
+  /* Remember the live plugin on the host. The standalone front-end needs it
+   * to route menu actions (settings, about) and to flush state on exit. */
+  chronoguard_host_set_data (plugin, "chronoguard-time-out", time_out);
+}
+
+
+
+/* ---- Public entry points for the standalone front-end ---------------- */
+
+/* Build the shared plugin against any host and start all its timers. The Xfce
+ * panel build reaches the same code through time_out_construct(). */
+gpointer
+chronoguard_core_construct (ChronoGuardHost host)
+{
+  /* time_out_construct() already binds the text domain, applies the saved UI
+   * language and starts the timers - do not repeat any of that here. */
+  time_out_construct (host);
+  return chronoguard_host_get_data (host, "chronoguard-time-out");
+}
+
+/* Standalone tray actions. These reuse the exact same handlers the panel's
+ * right-click menu uses, so behaviour is identical in both builds. */
+void
+chronoguard_core_action_take_break (gpointer plugin)
+{
+  TimeOutPlugin *time_out = plugin;
+  GtkWidget *dummy = gtk_menu_item_new ();
+  time_out_take_break (GTK_MENU_ITEM (dummy), time_out);
+  gtk_widget_destroy (dummy);
+}
+
+void
+chronoguard_core_action_reset_timer (gpointer plugin)
+{
+  TimeOutPlugin *time_out = plugin;
+  GtkWidget *dummy = gtk_menu_item_new ();
+  time_out_reset_timer (GTK_MENU_ITEM (dummy), time_out);
+  gtk_widget_destroy (dummy);
+}
+
+void
+chronoguard_core_action_add_reminder (gpointer plugin)
+{
+  time_out_add_reminder (NULL, plugin);
+}
+
+void
+chronoguard_core_action_set_enabled (gpointer plugin, gboolean enabled)
+{
+  TimeOutPlugin *time_out = plugin;
+  GtkWidget *dummy = gtk_check_menu_item_new ();
+  gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (dummy), enabled);
+  time_out_enabled_toggled (GTK_CHECK_MENU_ITEM (dummy), time_out);
+  gtk_widget_destroy (dummy);
+}
+
+gboolean
+chronoguard_core_is_enabled (gpointer plugin)
+{
+  return ((TimeOutPlugin *) plugin)->enabled;
+}
+
+/* About dialog, independent of the Xfce panel helpers. Plain GTK so the same
+ * code serves both builds. */
+void
+chronoguard_show_about (void)
+{
+  static const gchar *authors[] =
+  {
+    "Jannis Pohlmann <jannis@xfce.org>",
+    "Florian Rivoal <frivoal@xfce.org>",
+    NULL
+  };
+
+  gtk_show_about_dialog (NULL,
+                         "authors", authors,
+                         "comments", _("A break reminder that locks the screen, shows photos or plays a video."),
+                         "destroy-with-parent", TRUE,
+                         "logo-icon-name", "chronoguard",
+                         "program-name", PACKAGE_NAME,
+                         "version", VERSION,
+                         "translator-credits", _("translator-credits"),
+                         "license", "GPL-2.0-or-later",
+                         "website", "https://github.com/Ramble-sudo/chronoguard",
+                         "copyright", "Copyright \302\251 2007-" COPYRIGHT_YEAR " The ChronoGuard authors",
+                         NULL);
 }
 
 
@@ -1292,7 +1396,7 @@ time_out_reset_timer(GtkMenuItem *menu_item,
 }
 
 static gboolean
-time_out_size_changed (XfcePanelPlugin *plugin,
+time_out_size_changed (ChronoGuardHost plugin,
                        gint             size,
                        TimeOutPlugin   *time_out)
 {
@@ -1301,13 +1405,13 @@ time_out_size_changed (XfcePanelPlugin *plugin,
 
   /* Update icon size */
   gtk_image_set_pixel_size (GTK_IMAGE (time_out->panel_icon),
-			    xfce_panel_plugin_get_icon_size(time_out->plugin));
+			    chronoguard_host_icon_size (time_out->host));
 
   /* Update widget size */
-  if (xfce_panel_plugin_get_mode (plugin) == XFCE_PANEL_PLUGIN_MODE_HORIZONTAL)
-    gtk_widget_set_size_request (GTK_WIDGET (plugin), -1, size);
+  if (chronoguard_host_get_mode (plugin) == CHRONOGUARD_HOST_HORIZONTAL)
+    chronoguard_host_set_size_request (plugin, -1, size);
   else
-    gtk_widget_set_size_request (GTK_WIDGET (plugin), size, -1);
+    chronoguard_host_set_size_request (plugin, size, -1);
 
   /* We handled the orientation */
   return TRUE;
@@ -1316,8 +1420,8 @@ time_out_size_changed (XfcePanelPlugin *plugin,
 
 
 static void
-time_out_mode_changed (XfcePanelPlugin     *plugin,
-                       XfcePanelPluginMode  mode,
+time_out_mode_changed (ChronoGuardHost      plugin,
+                       gint                 mode,
                        TimeOutPlugin       *time_out)
 {
   g_return_if_fail (plugin != NULL);
@@ -1325,39 +1429,17 @@ time_out_mode_changed (XfcePanelPlugin     *plugin,
 
   /* Apply orientation to hvbox */
   gtk_orientable_set_orientation (GTK_ORIENTABLE(time_out->hvbox),
-                                  mode == XFCE_PANEL_PLUGIN_MODE_HORIZONTAL ?
+                                  mode == CHRONOGUARD_HOST_HORIZONTAL ?
                                     GTK_ORIENTATION_HORIZONTAL :
                                     GTK_ORIENTATION_VERTICAL);
 }
 
 static void
-time_out_about (XfcePanelPlugin *plugin)
+time_out_about (ChronoGuardHost plugin)
 {
-  static const gchar *authors[] =
-  {
-    "Jannis Pohlmann <jannis@xfce.org>",
-    "Florian Rivoal <frivoal@xfce.org>",
-    NULL
-  };
-
-#if LIBXFCE4PANEL_CHECK_VERSION(4, 21, 4)
-  xfce_panel_gtk_show_about_dialog (
-#else
-  gtk_show_about_dialog (NULL,
-#endif
-                         "authors", authors,
-                         "comments", _("Xfce Panel plugin for taking a break from computer work every now and then."),
-                         "destroy-with-parent", TRUE,
-                         "logo-icon-name", "chronoguard",
-                         "program-name", PACKAGE_NAME,
-                         "version", VERSION_FULL,
-                         "translator-credits", _("translator-credits"),
-                         "license", XFCE_LICENSE_GPL,
-                         "website", "https://docs.xfce.org/panel-plugins/chronoguard",
-                         "copyright", "Copyright \302\251 2007-" COPYRIGHT_YEAR " The Xfce development team",
-                         NULL);
+  (void) plugin;
+  chronoguard_show_about ();
 }
-
 /* Wrap a tab page in a scrolled window whose minimum height is small, so that
  * a tall page (e.g. timed reminders) does not force the whole preferences
  * dialog to grow.  The dialog can then be resized freely and tall pages simply
@@ -1390,7 +1472,7 @@ time_out_message_group_list_refresh (TimeOutPlugin *time_out)
   gint             active;
   guint            i;
 
-  view = g_object_get_data (G_OBJECT (time_out->plugin), "message-text-view");
+  view = g_object_get_data (G_OBJECT (time_out->host), "message-text-view");
   if (view == NULL)
     return;
 
@@ -1398,7 +1480,7 @@ time_out_message_group_list_refresh (TimeOutPlugin *time_out)
   gtk_list_store_clear (store);
 
   active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+      g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
   if (time_out->message_groups == NULL || active < 0 ||
       (guint) active >= time_out->message_groups->len)
     return;
@@ -1432,7 +1514,7 @@ time_out_message_groups_refresh (TimeOutPlugin *time_out)
   gint              active;
   guint             i;
 
-  view = g_object_get_data (G_OBJECT (time_out->plugin), "message-group-view");
+  view = g_object_get_data (G_OBJECT (time_out->host), "message-group-view");
   if (view == NULL)
     return;
 
@@ -1458,13 +1540,13 @@ time_out_message_groups_refresh (TimeOutPlugin *time_out)
     }
 
   active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+      g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
   if (active < 0 || time_out->message_groups == NULL ||
       (guint) active >= time_out->message_groups->len)
     active = (time_out->message_groups != NULL &&
               time_out->message_groups->len > 0) ? 0 : -1;
 
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-active-group",
+  g_object_set_data (G_OBJECT (time_out->host), "message-active-group",
                      GINT_TO_POINTER (active));
 
   if (active >= 0)
@@ -1486,7 +1568,7 @@ time_out_message_groups_refresh (TimeOutPlugin *time_out)
 static void
 time_out_message_groups_commit (TimeOutPlugin *time_out)
 {
-  gchar *filename = xfce_panel_plugin_save_location (time_out->plugin, FALSE);
+  gchar *filename = chronoguard_host_config_path (time_out->host, FALSE);
 
   if (filename != NULL)
     {
@@ -1508,7 +1590,7 @@ time_out_message_sync_group_widgets (TimeOutPlugin *time_out)
   gint       active;
 
   active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+      g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
 
   if (time_out->message_groups == NULL || active < 0 ||
       (guint) active >= time_out->message_groups->len)
@@ -1518,7 +1600,7 @@ time_out_message_sync_group_widgets (TimeOutPlugin *time_out)
     ChronoGuardMessageGroup *group =
         &g_array_index (time_out->message_groups, ChronoGuardMessageGroup, active);
 
-    entry = g_object_get_data (G_OBJECT (time_out->plugin),
+    entry = g_object_get_data (G_OBJECT (time_out->host),
                                "message-group-name-entry");
     if (entry != NULL)
       {
@@ -1557,7 +1639,7 @@ time_out_message_group_changed (GtkTreeSelection *selection,
         }
     }
 
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-active-group",
+  g_object_set_data (G_OBJECT (time_out->host), "message-active-group",
                      GINT_TO_POINTER (active));
   time_out_message_sync_group_widgets (time_out);
   time_out_message_group_list_refresh (time_out);
@@ -1586,7 +1668,7 @@ time_out_message_add_group (GtkButton     *button,
   g_free (group);
 
   new_index = time_out->message_groups->len - 1;
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-active-group",
+  g_object_set_data (G_OBJECT (time_out->host), "message-active-group",
                      GINT_TO_POINTER ((gint) new_index));
 
   time_out_message_groups_commit (time_out);
@@ -1602,10 +1684,10 @@ static void
 time_out_message_editor_destroy (GtkWidget     *widget,
                                  TimeOutPlugin *time_out)
 {
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-editor-dialog", NULL);
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-group-name-entry", NULL);
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-text-view", NULL);
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-text-entry", NULL);
+  g_object_set_data (G_OBJECT (time_out->host), "message-editor-dialog", NULL);
+  g_object_set_data (G_OBJECT (time_out->host), "message-group-name-entry", NULL);
+  g_object_set_data (G_OBJECT (time_out->host), "message-text-view", NULL);
+  g_object_set_data (G_OBJECT (time_out->host), "message-text-entry", NULL);
 }
 
 static void
@@ -1640,7 +1722,7 @@ time_out_message_edit_group (GtkButton     *widget,
   gint              active;
 
   active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+      g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
   if (time_out->message_groups == NULL || active < 0 ||
       (guint) active >= time_out->message_groups->len)
     return;
@@ -1649,7 +1731,7 @@ time_out_message_edit_group (GtkButton     *widget,
                           ChronoGuardMessageGroup, active);
 
   /* One editor at a time; a second click just raises the existing window. */
-  dialog = g_object_get_data (G_OBJECT (time_out->plugin),
+  dialog = g_object_get_data (G_OBJECT (time_out->host),
                               "message-editor-dialog");
   if (dialog != NULL)
     {
@@ -1664,7 +1746,7 @@ time_out_message_edit_group (GtkButton     *widget,
       NULL);
   gtk_window_set_default_size (GTK_WINDOW (dialog), 600, 560);
   gtk_window_set_position (GTK_WINDOW (dialog), GTK_WIN_POS_CENTER_ON_PARENT);
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-editor-dialog",
+  g_object_set_data (G_OBJECT (time_out->host), "message-editor-dialog",
                      dialog);
   g_signal_connect (dialog, "response",
                     G_CALLBACK (time_out_message_editor_response), time_out);
@@ -1689,7 +1771,7 @@ time_out_message_edit_group (GtkButton     *widget,
                     G_CALLBACK (time_out_message_group_renamed), time_out);
   gtk_widget_set_hexpand (entry, TRUE);
   gtk_grid_attach (GTK_GRID (grid), entry, 1, 0, 1, 1);
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-group-name-entry",
+  g_object_set_data (G_OBJECT (time_out->host), "message-group-name-entry",
                      entry);
 
   /* Messages already in the group */
@@ -1718,7 +1800,7 @@ time_out_message_edit_group (GtkButton     *widget,
   gtk_container_add (GTK_CONTAINER (scroll), view);
   gtk_widget_set_hexpand (scroll, TRUE);
   gtk_grid_attach (GTK_GRID (grid), scroll, 0, 2, 2, 1);
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-text-view", view);
+  g_object_set_data (G_OBJECT (time_out->host), "message-text-view", view);
 
   /* A multi-line text view, so one added entry can be a poem rather than a
    * single line. The whole buffer, newlines included, becomes one message. */
@@ -1733,7 +1815,7 @@ time_out_message_edit_group (GtkButton     *widget,
   gtk_container_add (GTK_CONTAINER (scroll), text_view);
   gtk_widget_set_hexpand (scroll, TRUE);
   gtk_grid_attach (GTK_GRID (grid), scroll, 0, 3, 2, 1);
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-text-entry",
+  g_object_set_data (G_OBJECT (time_out->host), "message-text-entry",
                      text_view);
 
   label = gtk_label_new (
@@ -1777,7 +1859,7 @@ time_out_message_remove_group (GtkButton     *button,
   gint active;
 
   active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+      g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
 
   if (time_out->message_groups == NULL || active < 0 ||
       (guint) active >= time_out->message_groups->len)
@@ -1797,7 +1879,7 @@ time_out_message_remove_group (GtkButton     *button,
   if ((guint) active >= time_out->message_groups->len)
     active = (gint) time_out->message_groups->len - 1;
 
-  g_object_set_data (G_OBJECT (time_out->plugin), "message-active-group",
+  g_object_set_data (G_OBJECT (time_out->host), "message-active-group",
                      GINT_TO_POINTER (active));
 
   time_out_message_groups_commit (time_out);
@@ -1810,7 +1892,7 @@ time_out_message_group_renamed (GtkEntry      *entry,
   gint active;
 
   active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+      g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
 
   if (time_out->message_groups == NULL || active < 0 ||
       (guint) active >= time_out->message_groups->len)
@@ -1875,13 +1957,13 @@ time_out_message_add_text (GtkButton     *button,
   gint           active;
   gchar         *text;
 
-  text_view = g_object_get_data (G_OBJECT (time_out->plugin),
+  text_view = g_object_get_data (G_OBJECT (time_out->host),
                                  "message-text-entry");
   if (text_view == NULL)
     return;
 
   active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+      g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
 
   if (time_out->message_groups == NULL || active < 0 ||
       (guint) active >= time_out->message_groups->len)
@@ -1921,7 +2003,7 @@ time_out_message_remove_text (GtkButton     *button,
   gchar            *text;
   gint              active;
 
-  view = g_object_get_data (G_OBJECT (time_out->plugin), "message-text-view");
+  view = g_object_get_data (G_OBJECT (time_out->host), "message-text-view");
   if (view == NULL)
     return;
 
@@ -1932,7 +2014,7 @@ time_out_message_remove_text (GtkButton     *button,
   gtk_tree_model_get (model, &iter, 0, &text, -1);
 
   active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+      g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
 
   if (text != NULL && time_out->message_groups != NULL && active >= 0 &&
       (guint) active < time_out->message_groups->len)
@@ -1966,7 +2048,7 @@ time_out_message_import (GtkButton     *button,
   gint       added;
 
   active = GPOINTER_TO_INT (
-      g_object_get_data (G_OBJECT (time_out->plugin), "message-active-group"));
+      g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
 
   if (time_out->message_groups == NULL || active < 0 ||
       (guint) active >= time_out->message_groups->len)
@@ -1974,7 +2056,7 @@ time_out_message_import (GtkButton     *button,
 
   /* Import is launched from the group editor when it is open; keep the file
    * chooser in front of that window rather than the settings dialog behind. */
-  parent = g_object_get_data (G_OBJECT (time_out->plugin),
+  parent = g_object_get_data (G_OBJECT (time_out->host),
                               "message-editor-dialog");
   if (parent == NULL)
     parent = time_out->settings_dialog;
@@ -2030,7 +2112,7 @@ time_out_message_import (GtkButton     *button,
  * which keeps this tab readable even with many groups. */
 static void
 time_out_build_message_frame (GtkWidget       *page,
-                              XfcePanelPlugin *plugin,
+                              ChronoGuardHost plugin,
                               TimeOutPlugin   *time_out)
 {
   GtkWidget         *framebox;
@@ -2244,7 +2326,7 @@ time_out_build_message_frame (GtkWidget       *page,
   gtk_grid_attach (GTK_GRID (grid), scroll, 0, 1, 2, 1);
   gtk_widget_show (view);
   gtk_widget_show (scroll);
-  g_object_set_data (G_OBJECT (plugin), "message-group-view", view);
+  chronoguard_host_set_data (plugin, "message-group-view", view);
 
   button_box = gtk_button_box_new (GTK_ORIENTATION_HORIZONTAL);
   gtk_button_box_set_layout (GTK_BUTTON_BOX (button_box), GTK_BUTTONBOX_END);
@@ -2276,7 +2358,7 @@ time_out_build_message_frame (GtkWidget       *page,
 }
 
 static void
-time_out_configure (XfcePanelPlugin *plugin,
+time_out_configure (ChronoGuardHost plugin,
                     TimeOutPlugin   *time_out)
 {
   GtkWidget *dialog;
@@ -2320,7 +2402,7 @@ time_out_configure (XfcePanelPlugin *plugin,
     NULL);
   g_object_add_weak_pointer (G_OBJECT (time_out->settings_dialog), (gpointer *) &time_out->settings_dialog);
 
-  g_object_set_data (G_OBJECT (plugin), "dialog", dialog);
+  chronoguard_host_set_data (plugin, "dialog", dialog);
   g_signal_connect (dialog, "response", G_CALLBACK (time_out_end_configure), time_out);
 
   gtk_window_set_icon_name (GTK_WINDOW (dialog), "chronoguard");
@@ -2498,13 +2580,13 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 1, 1, 1);
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
-  g_object_set_data (G_OBJECT (plugin), "break-countdown-minutes-spin", spin);
+  chronoguard_host_set_data (plugin, "break-countdown-minutes-spin", spin);
   spin = gtk_spin_button_new_with_range (0, 59, 1);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->break_countdown_seconds % 60);
   gtk_grid_attach (GTK_GRID (grid), spin, 2, 1, 1, 1);
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
-  g_object_set_data (G_OBJECT (plugin), "break-countdown-seconds-spin", spin);
+  chronoguard_host_set_data (plugin, "break-countdown-seconds-spin", spin);
 
   label = gtk_label_new (_("Break length:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
@@ -2591,7 +2673,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_idle_detection_toggled), time_out);
   gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 0, 2, 1);
   gtk_widget_show (checkbutton);
-  g_object_set_data (G_OBJECT (plugin), "idle-detection-check", checkbutton);
+  chronoguard_host_set_data (plugin, "idle-detection-check", checkbutton);
 
   label = gtk_label_new (_("Idle threshold (minutes):"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
@@ -2663,7 +2745,7 @@ time_out_configure (XfcePanelPlugin *plugin,
                     G_CALLBACK (time_out_resume_screensaver_toggled), time_out);
   gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 7, 2, 1);
   gtk_widget_show (checkbutton);
-  g_object_set_data (G_OBJECT (plugin), "resume-screensaver-check", checkbutton);
+  chronoguard_host_set_data (plugin, "resume-screensaver-check", checkbutton);
 
   label = gtk_label_new (_("Count as idle after (seconds):"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
@@ -2677,7 +2759,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 8, 1, 1);
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
-  g_object_set_data (G_OBJECT (plugin), "resume-idle-seconds-spin", spin);
+  chronoguard_host_set_data (plugin, "resume-idle-seconds-spin", spin);
   /* The option only matters for an automatic resume, and the threshold only
    * matters when the option is enabled. */
   gtk_widget_set_sensitive (resume_check, time_out->auto_resume);
@@ -2755,7 +2837,7 @@ time_out_configure (XfcePanelPlugin *plugin,
     gtk_grid_attach (GTK_GRID (grid), preview_button, 2, 0, 1, 1);
     gtk_widget_set_valign (preview_button, GTK_ALIGN_CENTER);
     gtk_widget_show (preview_button);
-    g_object_set_data (G_OBJECT (plugin), "break-preview-button", preview_button);
+    chronoguard_host_set_data (plugin, "break-preview-button", preview_button);
   }
 
   label = gtk_label_new (_("Image file or folder:"));
@@ -2770,7 +2852,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 1, 1, 1);
   gtk_widget_set_hexpand (filebutton, TRUE);
   gtk_widget_show (filebutton);
-  g_object_set_data (G_OBJECT (plugin), "break-image-filebutton", filebutton);
+  chronoguard_host_set_data (plugin, "break-image-filebutton", filebutton);
   gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
 
   /* --- Image folder ---
@@ -2789,7 +2871,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 2, 1, 1);
   gtk_widget_set_hexpand (filebutton, TRUE);
   gtk_widget_show (filebutton);
-  g_object_set_data (G_OBJECT (plugin), "break-image-dir-filebutton", filebutton);
+  chronoguard_host_set_data (plugin, "break-image-dir-filebutton", filebutton);
   gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
 
   /* --- Additional image files ---
@@ -2858,7 +2940,7 @@ time_out_configure (XfcePanelPlugin *plugin,
       gtk_widget_set_no_show_all (placeholder, TRUE);
       gtk_widget_set_sensitive (placeholder, FALSE);
       gtk_overlay_add_overlay (GTK_OVERLAY (overlay), placeholder);
-      g_object_set_data (G_OBJECT (plugin), "break-image-list-placeholder",
+      chronoguard_host_set_data (plugin, "break-image-list-placeholder",
                          placeholder);
 
       {
@@ -2872,10 +2954,10 @@ time_out_configure (XfcePanelPlugin *plugin,
       gtk_box_pack_start (GTK_BOX (list_box), overlay, TRUE, TRUE, 0);
       gtk_widget_show (overlay);
       gtk_widget_show (sw);
-      g_object_set_data (G_OBJECT (plugin), "break-image-list-view", image_view);
-      g_object_set_data (G_OBJECT (plugin), "break-image-list-scroll", sw);
+      chronoguard_host_set_data (plugin, "break-image-list-view", image_view);
+      chronoguard_host_set_data (plugin, "break-image-list-scroll", sw);
       gtk_widget_set_sensitive (overlay, time_out->break_action == BREAK_ACTION_IMAGE);
-      g_object_set_data (G_OBJECT (plugin), "break-image-list-frame", overlay);
+      chronoguard_host_set_data (plugin, "break-image-list-frame", overlay);
     }
 
     /* The tooltip used to promise an "Add..." button that never existed.
@@ -2891,7 +2973,7 @@ time_out_configure (XfcePanelPlugin *plugin,
     gtk_widget_show (add_button);
     gtk_widget_set_sensitive (add_button,
                               time_out->break_action == BREAK_ACTION_IMAGE);
-    g_object_set_data (G_OBJECT (plugin), "break-image-list-add", add_button);
+    chronoguard_host_set_data (plugin, "break-image-list-add", add_button);
 
     gtk_grid_attach (GTK_GRID (grid), list_box, 1, 3, 1, 1);
     gtk_widget_show (list_box);
@@ -2908,7 +2990,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_image_rotate_changed), time_out);
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 4, 1, 1);
   gtk_widget_show (spin);
-  g_object_set_data (G_OBJECT (plugin), "break-image-rotate-spin", spin);
+  chronoguard_host_set_data (plugin, "break-image-rotate-spin", spin);
   gtk_widget_set_sensitive (spin, time_out->break_action == BREAK_ACTION_IMAGE);
 
   /* Rows 5 and 6 are free: the image widgets occupy 1-4 and the command block
@@ -2926,7 +3008,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 5, 1, 1);
   gtk_widget_set_hexpand (filebutton, TRUE);
   gtk_widget_show (filebutton);
-  g_object_set_data (G_OBJECT (plugin), "break-video-filebutton", filebutton);
+  chronoguard_host_set_data (plugin, "break-video-filebutton", filebutton);
   gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_VIDEO);
 
   label = gtk_label_new (_("If the video ends before the break, it will loop until the break is over."));
@@ -2934,7 +3016,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_widget_set_sensitive (label, FALSE);
   gtk_grid_attach (GTK_GRID (grid), label, 0, 6, 2, 1);
   gtk_widget_show (label);
-  g_object_set_data (G_OBJECT (plugin), "break-video-hint", label);
+  chronoguard_host_set_data (plugin, "break-video-hint", label);
 
   /* --- Run a command when a break starts ---
    * Deliberately separate from the action combo: the command is something the
@@ -2949,13 +3031,13 @@ time_out_configure (XfcePanelPlugin *plugin,
                     G_CALLBACK (time_out_break_command_toggled), time_out);
   gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 7, 2, 1);
   gtk_widget_show (checkbutton);
-  g_object_set_data (G_OBJECT (plugin), "break-command-check", checkbutton);
+  chronoguard_host_set_data (plugin, "break-command-check", checkbutton);
 
   label = gtk_label_new (_("Command:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_grid_attach (GTK_GRID (grid), label, 0, 8, 1, 1);
   gtk_widget_show (label);
-  g_object_set_data (G_OBJECT (plugin), "break-command-label", label);
+  chronoguard_host_set_data (plugin, "break-command-label", label);
 
   entry = gtk_entry_new ();
   gtk_entry_set_placeholder_text (GTK_ENTRY (entry),
@@ -2971,7 +3053,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), entry, 1, 8, 1, 1);
   gtk_widget_set_hexpand (entry, TRUE);
   gtk_widget_show (entry);
-  g_object_set_data (G_OBJECT (plugin), "break-command-entry", entry);
+  chronoguard_host_set_data (plugin, "break-command-entry", entry);
 
   /* The command row is only meaningful once the switch is on. */
   time_out_break_command_update_sensitivity (time_out);
@@ -3110,7 +3192,7 @@ time_out_configure (XfcePanelPlugin *plugin,
 
   /* Editable list of application names, backed by a one-column list store.
    * The store is flattened back to the comma-separated rc key on every edit. */
-  g_object_set_data (G_OBJECT (plugin), "focus-app-list", NULL);
+  chronoguard_host_set_data (plugin, "focus-app-list", NULL);
   {
     GtkListStore     *store;
     GtkCellRenderer  *renderer;
@@ -3149,7 +3231,7 @@ time_out_configure (XfcePanelPlugin *plugin,
     gtk_grid_attach (GTK_GRID (grid), entry, 0, 6, 2, 1);
     gtk_widget_show (list);
     gtk_widget_show (entry);
-    g_object_set_data (G_OBJECT (plugin), "focus-app-list", list);
+    chronoguard_host_set_data (plugin, "focus-app-list", list);
   }
 
   entry = gtk_entry_new ();
@@ -3157,7 +3239,7 @@ time_out_configure (XfcePanelPlugin *plugin,
   gtk_grid_attach (GTK_GRID (grid), entry, 0, 7, 1, 1);
   gtk_widget_set_hexpand (entry, TRUE);
   gtk_widget_show (entry);
-  g_object_set_data (G_OBJECT (plugin), "focus-app-entry", entry);
+  chronoguard_host_set_data (plugin, "focus-app-entry", entry);
 
   button_box = gtk_button_box_new (GTK_ORIENTATION_HORIZONTAL);
   gtk_button_box_set_layout (GTK_BUTTON_BOX (button_box), GTK_BUTTONBOX_START);
@@ -3198,16 +3280,16 @@ time_out_end_configure (GtkDialog     *dialog,
   gboolean   restart = FALSE;
 
   /* Remove the dialog data from the plugin */
-  g_object_set_data (G_OBJECT (time_out->plugin), "dialog", NULL);
+  g_object_set_data (G_OBJECT (time_out->host), "dialog", NULL);
 
   /* Get spin button value for the break countdown settings */
-  spin = g_object_get_data (G_OBJECT (time_out->plugin), "break-countdown-minutes-spin");
+  spin = g_object_get_data (G_OBJECT (time_out->host), "break-countdown-minutes-spin");
   value = gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (spin)) * 60;
-  g_object_set_data (G_OBJECT (time_out->plugin), "break-countdown-minutes-spin", NULL);
+  g_object_set_data (G_OBJECT (time_out->host), "break-countdown-minutes-spin", NULL);
 
-  spin = g_object_get_data (G_OBJECT (time_out->plugin), "break-countdown-seconds-spin");
+  spin = g_object_get_data (G_OBJECT (time_out->host), "break-countdown-seconds-spin");
   value += gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON (spin));
-  g_object_set_data (G_OBJECT (time_out->plugin), "break-countdown-seconds-spin", NULL);
+  g_object_set_data (G_OBJECT (time_out->host), "break-countdown-seconds-spin", NULL);
 
   /* Check if the break countdown seconds have changed */
   restart = value != time_out->break_countdown_seconds;
@@ -3327,9 +3409,9 @@ time_out_auto_resume_toggled (GtkToggleButton *toggle_button,
   /* The "start the screensaver when still idle" option only has an effect when
    * the break ends by itself, so keep it unusable otherwise. */
   {
-    GtkWidget *check = g_object_get_data (G_OBJECT (time_out->plugin),
+    GtkWidget *check = g_object_get_data (G_OBJECT (time_out->host),
                                           "resume-screensaver-check");
-    GtkWidget *spin = g_object_get_data (G_OBJECT (time_out->plugin),
+    GtkWidget *spin = g_object_get_data (G_OBJECT (time_out->host),
                                          "resume-idle-seconds-spin");
 
     if (check != NULL)
@@ -3442,7 +3524,7 @@ time_out_focus_app_sync (TimeOutPlugin *time_out)
 
   g_return_if_fail (time_out != NULL);
 
-  view = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-list");
+  view = g_object_get_data (G_OBJECT (time_out->host), "focus-app-list");
   if (view == NULL)
     return;
 
@@ -3479,8 +3561,8 @@ time_out_focus_app_add_clicked (GtkButton     *button,
 
   g_return_if_fail (time_out != NULL);
 
-  view = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-list");
-  entry = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-entry");
+  view = g_object_get_data (G_OBJECT (time_out->host), "focus-app-list");
+  entry = g_object_get_data (G_OBJECT (time_out->host), "focus-app-entry");
   if (view == NULL || entry == NULL)
     return;
 
@@ -3507,8 +3589,8 @@ time_out_focus_app_edit_clicked (GtkButton     *button,
 
   g_return_if_fail (time_out != NULL);
 
-  view = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-list");
-  entry = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-entry");
+  view = g_object_get_data (G_OBJECT (time_out->host), "focus-app-list");
+  entry = g_object_get_data (G_OBJECT (time_out->host), "focus-app-entry");
   if (view == NULL || entry == NULL)
     return;
 
@@ -3536,7 +3618,7 @@ time_out_focus_app_delete_clicked (GtkButton     *button,
 
   g_return_if_fail (time_out != NULL);
 
-  view = g_object_get_data (G_OBJECT (time_out->plugin), "focus-app-list");
+  view = g_object_get_data (G_OBJECT (time_out->host), "focus-app-list");
   if (view == NULL)
     return;
 
@@ -3587,7 +3669,7 @@ time_out_break_action_changed (GtkComboBox *combo,
 
   time_out->break_action = gtk_combo_box_get_active (combo);
 
-  filebutton = g_object_get_data (G_OBJECT (time_out->plugin), "break-image-filebutton");
+  filebutton = g_object_get_data (G_OBJECT (time_out->host), "break-image-filebutton");
   if (filebutton != NULL)
     gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_IMAGE);
 
@@ -3606,7 +3688,7 @@ time_out_break_action_changed (GtkComboBox *combo,
 
     for (i = 0; image_keys[i] != NULL; i++)
       {
-        GtkWidget *w = g_object_get_data (G_OBJECT (time_out->plugin),
+        GtkWidget *w = g_object_get_data (G_OBJECT (time_out->host),
                                           image_keys[i]);
         if (w != NULL)
           gtk_widget_set_sensitive (w,
@@ -3614,11 +3696,11 @@ time_out_break_action_changed (GtkComboBox *combo,
       }
   }
 
-  filebutton = g_object_get_data (G_OBJECT (time_out->plugin), "break-video-filebutton");
+  filebutton = g_object_get_data (G_OBJECT (time_out->host), "break-video-filebutton");
   if (filebutton != NULL)
     gtk_widget_set_sensitive (filebutton, time_out->break_action == BREAK_ACTION_VIDEO);
 
-  hint = g_object_get_data (G_OBJECT (time_out->plugin), "break-video-hint");
+  hint = g_object_get_data (G_OBJECT (time_out->host), "break-video-hint");
   if (hint != NULL)
     gtk_widget_set_sensitive (hint, time_out->break_action == BREAK_ACTION_VIDEO);
 
@@ -3626,7 +3708,7 @@ time_out_break_action_changed (GtkComboBox *combo,
    * command switch on instead of leaving the user with a silent no-op. */
   if (time_out->break_action == BREAK_ACTION_NONE)
     {
-      check = g_object_get_data (G_OBJECT (time_out->plugin), "break-command-check");
+      check = g_object_get_data (G_OBJECT (time_out->host), "break-command-check");
       if (check != NULL && !gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (check)))
         gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (check), TRUE);
     }
@@ -3711,7 +3793,7 @@ time_out_image_list_add_files (GtkButton     *button,
 
   files = gtk_file_chooser_get_filenames (GTK_FILE_CHOOSER (dialog));
 
-  view = g_object_get_data (G_OBJECT (time_out->plugin),
+  view = g_object_get_data (G_OBJECT (time_out->host),
                             "break-image-list-view");
   if (view == NULL)
     {
@@ -3793,7 +3875,7 @@ time_out_image_list_changed (GtkTextBuffer *buffer,
   /* An empty text view is indistinguishable from blank space, so a dim hint
    * sits on top of it until there is something to read. */
   {
-    GtkWidget *placeholder = g_object_get_data (G_OBJECT (time_out->plugin),
+    GtkWidget *placeholder = g_object_get_data (G_OBJECT (time_out->host),
                                                "break-image-list-placeholder");
 
     if (placeholder != NULL)
@@ -3868,11 +3950,11 @@ time_out_break_command_update_sensitivity (TimeOutPlugin *time_out)
 {
   GtkWidget *widget;
 
-  widget = g_object_get_data (G_OBJECT (time_out->plugin), "break-command-entry");
+  widget = g_object_get_data (G_OBJECT (time_out->host), "break-command-entry");
   if (widget != NULL)
     gtk_widget_set_sensitive (widget, time_out->break_command_enabled);
 
-  widget = g_object_get_data (G_OBJECT (time_out->plugin), "break-command-label");
+  widget = g_object_get_data (G_OBJECT (time_out->host), "break-command-label");
   if (widget != NULL)
     gtk_widget_set_sensitive (widget, time_out->break_command_enabled);
 }
@@ -4098,7 +4180,7 @@ time_out_resume_screensaver_toggled (GtkToggleButton *button,
 
   time_out->resume_screensaver = gtk_toggle_button_get_active (button);
 
-  spin = g_object_get_data (G_OBJECT (time_out->plugin), "resume-idle-seconds-spin");
+  spin = g_object_get_data (G_OBJECT (time_out->host), "resume-idle-seconds-spin");
   if (spin != NULL)
     gtk_widget_set_sensitive (spin, time_out->resume_screensaver &&
                                     time_out->auto_resume);
@@ -4144,7 +4226,7 @@ time_out_rebuild_configure_for_language (gpointer user_data)
       gtk_dialog_response (GTK_DIALOG (dialog), GTK_RESPONSE_OK);
     }
 
-  time_out_configure (time_out->plugin, time_out);
+  time_out_configure (time_out->host, time_out);
 
   dialog = time_out->settings_dialog;
   if (dialog != NULL && page > 0)
@@ -4449,7 +4531,7 @@ time_out_load_settings (TimeOutPlugin *time_out)
   g_return_if_fail (time_out != NULL);
 
   /* Search for the config file */
-  filename = xfce_panel_plugin_save_location (time_out->plugin, FALSE);
+  filename = chronoguard_host_config_path (time_out->host, FALSE);
 
   /* Only try to read the file if it exists */
   if (G_LIKELY (filename != NULL))
@@ -4767,7 +4849,7 @@ time_out_save_settings_cb (gpointer user_data)
 /* Handler for the panel's "save" signal. The runtime countdown position is
  * written as well, so a break in progress resumes instead of restarting. */
 static void
-time_out_save_cb (XfcePanelPlugin *plugin, TimeOutPlugin *time_out)
+time_out_save_cb (ChronoGuardHost plugin, TimeOutPlugin *time_out)
 {
   (void) plugin;
 
@@ -4784,7 +4866,7 @@ time_out_save_settings (TimeOutPlugin *time_out)
   g_return_if_fail (time_out != NULL);
 
   /* Search for config file */
-  filename = xfce_panel_plugin_save_location (time_out->plugin, TRUE);
+  filename = chronoguard_host_config_path (time_out->host, TRUE);
 
   /* Only try to write to the file if it exists */
   if (G_LIKELY (filename != NULL))
@@ -5107,7 +5189,7 @@ time_out_persist_runtime_state (TimeOutPlugin *time_out)
   if (!time_out->persist_state)
     return;
 
-  filename = xfce_panel_plugin_save_location (time_out->plugin, TRUE);
+  filename = chronoguard_host_config_path (time_out->host, TRUE);
   if (G_UNLIKELY (filename == NULL))
     return;
 

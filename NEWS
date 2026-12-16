@@ -1,3 +1,34 @@
+2.2.3 (2026-12-16)
+=====
+A standalone system-tray executable is now built alongside the Xfce panel
+plugin, from the same source.
+
+Until now ChronoGuard could only live inside the Xfce panel: it was a .so loaded
+by xfce4-panel and could not run without it. That excluded GNOME, KDE and MATE
+users, made it unusable on panel-less desktops, and tied its lifetime to the
+panel process.
+
+The timing, break actions, image rotation, video, lock screen, busy-screen
+detection and reminder engine are unchanged. What changed is the host around
+them. A small host interface (chronoguard-host.h) now sits between the business
+code and the panel: chronoguard-host-xfce.c forwards it to xfce_panel_plugin_*,
+while chronoguard-host-tray.c implements it with an AppIndicator and an XDG
+config path. Both build targets compile the very same chronoguard.c; the
+standalone one only adds -DCHRONOGUARD_STANDALONE. Supporting another desktop -
+or another operating system - now means writing one more host adapter, with no
+changes to the business logic.
+
+The two forms coexist and keep separate config files: the plugin in
+~/.config/xfce4/panel/, the standalone program in ~/.config/chronoguard/. Both
+can run at once without interfering. If ayatana-appindicator3 or appindicator3
+is absent, meson simply skips the standalone executable and still builds the
+plugin.
+
+Verified: both targets build clean; ldd confirms the standalone binary does not
+link libxfce4panel; the tray item registers on the DBus StatusNotifierWatcher;
+the plugin restarts with no regression; the two config files stay independent.
+
+
 2.2.2 (2026-12-15)
 =====
 The break window position is expressed as a percentage of the screen instead of
