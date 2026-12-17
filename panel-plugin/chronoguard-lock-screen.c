@@ -527,7 +527,7 @@ time_out_lock_screen_apply_language (TimeOutLockScreen *lock_screen)
 
   gtk_button_set_label (GTK_BUTTON (lock_screen->postpone_button),
                         time_out_lock_screen_tr (lock_screen,
-                                                 "_Postpone", "延迟(_P)"));
+                                                 "_Postpone", "推迟(_P)"));
   gtk_button_set_label (GTK_BUTTON (lock_screen->lock_button),
                         time_out_lock_screen_tr (lock_screen,
                                                  "_Lock", "锁定(_L)"));
@@ -1608,9 +1608,11 @@ time_out_lock_screen_set_buttons_enabled (TimeOutLockScreen *lock_screen,
 {
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
 
-  /* Disable the escape hatches for the configured period after a break
-   * starts. Hidden state is restored by set_allow_* callbacks afterwards. */
+  /* Disable the escape hatches (postpone, cancel and lock) for the configured
+   * period after a break starts, so a stray click cannot dismiss the break.
+   * Hidden state is restored by the set_allow_* callbacks afterwards. */
   gtk_widget_set_sensitive (lock_screen->postpone_button, enabled);
+  gtk_widget_set_sensitive (lock_screen->cancel_button, enabled);
   gtk_widget_set_sensitive (lock_screen->lock_button, enabled);
 }
 

@@ -63,12 +63,12 @@
 #define DEFAULT_IDLE_DETECTION             TRUE  /* pause countdown while user is away */
 #define DEFAULT_IDLE_THRESHOLD_SECONDS      300  /* 5 minutes of inactivity */
 #define DEFAULT_PREBREAK_SECONDS             30  /* warn 30s before the break */
-#define DEFAULT_STRICT_MODE                FALSE /* no postpone / no skip */
+#define DEFAULT_STRICT_MODE                FALSE /* no postpone / no cancel */
 #define DEFAULT_BREAK_ACTION                0    /* 0 = lock window, 1 = screensaver, 2 = image, 3 = video */
 /* Running a shell command when a break starts is opt-in: an empty command
  * must never spawn anything, so the switch starts off. */
 #define DEFAULT_BREAK_COMMAND_ENABLED     FALSE
-#define DEFAULT_SKIP_DISABLE_SECONDS        2    /* disable skip/postpone for first 2s of a break */
+#define DEFAULT_SKIP_DISABLE_SECONDS        2    /* disable postpone/cancel for the first 2s of a break */
 #define DEFAULT_FADE_IN                    TRUE  /* fade the break window in */
 #define DEFAULT_FADE_IN_DURATION_MS        1500  /* fade-in duration in milliseconds */
 #define DEFAULT_RANDOM_MESSAGES            TRUE  /* show a random break message */
@@ -218,7 +218,7 @@ struct _TimeOutPlugin
   GPid               video_player_pid;        /* external player for break video */
   guint              break_command_enabled : 1; /* run a command at break start */
   gchar             *break_command;           /* command line to run */
-  gint               skip_disable_seconds;    /* skip/postpone disabled period at break start */
+  gint               skip_disable_seconds;    /* postpone/cancel disabled period at break start */
   guint              fade_in : 1;             /* fade the break window in */
   gint               fade_in_duration_ms;     /* fade-in duration in milliseconds */
   guint              random_messages : 1;     /* show a random message during breaks */
@@ -260,7 +260,7 @@ struct _TimeOutPlugin
   guint              countdown_paused_by_us : 1; /* we (not another caller) paused it */
   guint              prebreak_notified : 1;   /* pre-break notice already shown this round */
   guint              prebreak_timeout_id;     /* legacy auto-hide source id (kept for cleanup) */
-  guint              skip_disable_timeout_id; /* source id to re-enable skip/postpone */
+  guint              skip_disable_timeout_id; /* source id to re-enable postpone/cancel */
   guint              fade_in_timeout_id;      /* source id for the fade-in animation */
   gint               fade_in_elapsed_ms;      /* elapsed time of the current fade-in */
   guint              cancel_window_timeout_id;/* source id to hide the cancel button */
@@ -277,6 +277,7 @@ struct _TimeOutPlugin
   GtkWidget         *hvbox;
   GtkWidget         *time_label;
   GtkWidget         *panel_icon;
+  GtkSettings       *icon_settings;          /* watched for dark/light theme switches */
 
   /* Next-reminder display in the panel */
   GtkWidget         *reminder_icon;
@@ -777,6 +778,66 @@ time_out_reminder_update_tick (gpointer user_data)
   return G_SOURCE_CONTINUE;
 }
 
+/* ---- Theme-aware break icon ------------------------------------------
+ *
+ * The default coffee-cup icon (chronoguard-break.svg) is black so it reads
+ * well on a light panel/tray. On a dark desktop theme the same black glyph
+ * would vanish, so a second icon is shipped: chronoguard-break-symbolic.svg.
+ * GTK recolours "-symbolic" icons to the current foreground colour (white on
+ * dark themes); should the environment not recolour them, the file's own
+ * fill is white anyway, which is still right for the dark theme where it is
+ * selected. Whether the theme is dark is probed from the theme's background
+ * colour rather than its name, so custom themes and
+ * gtk-application-prefer-dark-theme are handled too. */
+static gboolean
+chronoguard_theme_is_dark (void)
+{
+  GtkWidget *probe;
+  GdkRGBA    bg = { 0.0, 0.0, 0.0, 1.0 };
+  gboolean   dark = FALSE;
+
+  /* A bare label has no parent window, but the style context still resolves
+   * the theme's named colours once attached to the default screen's theme. */
+  probe = g_object_ref_sink (gtk_label_new (NULL));
+  if (gtk_style_context_lookup_color (gtk_widget_get_style_context (probe),
+                                      "theme_bg_color", &bg))
+    {
+      gdouble luminance = 0.2126 * bg.red + 0.7152 * bg.green + 0.0722 * bg.blue;
+      dark = luminance < 0.5;
+    }
+  g_object_unref (probe);
+
+  return dark;
+}
+
+/* Name of the break icon to use for the current theme. Shared with the
+ * standalone tray front-end (chronoguard-main.c). */
+const gchar *
+chronoguard_break_icon_name (void)
+{
+  return chronoguard_theme_is_dark () ? "chronoguard-break-symbolic"
+                                      : "chronoguard-break";
+}
+
+static void
+time_out_update_break_icon (TimeOutPlugin *time_out)
+{
+  if (time_out->panel_icon != NULL)
+    gtk_image_set_from_icon_name (GTK_IMAGE (time_out->panel_icon),
+                                  chronoguard_break_icon_name (),
+                                  GTK_ICON_SIZE_DIALOG);
+}
+
+static void
+time_out_theme_changed (GObject    *settings,
+                        GParamSpec *pspec,
+                        gpointer    user_data)
+{
+  (void) settings;
+  (void) pspec;
+  time_out_update_break_icon ((TimeOutPlugin *) user_data);
+}
+
 static TimeOutPlugin*
 time_out_new (ChronoGuardHost plugin)
 {
@@ -836,6 +897,7 @@ time_out_new (ChronoGuardHost plugin)
   time_out->reminder_update_id = 0;
   time_out->reminder_icon = NULL;
   time_out->reminder_label = NULL;
+  time_out->icon_settings = NULL;
   time_out->pause_reasons = 0;
   time_out->countdown_paused_by_us = FALSE;
   time_out->prebreak_notified = FALSE;
@@ -895,11 +957,24 @@ time_out_new (ChronoGuardHost plugin)
   gtk_container_add (GTK_CONTAINER (time_out->ebox), time_out->hvbox);
   gtk_widget_show (time_out->hvbox);
 
-  /* Create break-time icon: a coffee cup conveys "time for a break". */
-  time_out->panel_icon = gtk_image_new_from_icon_name ("chronoguard-break", GTK_ICON_SIZE_DIALOG);
+  /* Create break-time icon: a coffee cup conveys "time for a break". The
+   * white symbolic variant is used automatically on dark themes. */
+  time_out->panel_icon = gtk_image_new_from_icon_name (chronoguard_break_icon_name (),
+                                                       GTK_ICON_SIZE_DIALOG);
   gtk_image_set_pixel_size (GTK_IMAGE (time_out->panel_icon), chronoguard_host_icon_size (time_out->host));
   gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->panel_icon, TRUE, TRUE, 0);
   gtk_widget_show (time_out->panel_icon);
+
+  /* Swap between the black and the white symbolic break icon when the user
+   * changes theme or toggles "prefer dark" while the plugin is running. */
+  time_out->icon_settings = gtk_settings_get_default ();
+  if (time_out->icon_settings != NULL)
+    {
+      g_signal_connect (time_out->icon_settings, "notify::gtk-theme-name",
+                        G_CALLBACK (time_out_theme_changed), time_out);
+      g_signal_connect (time_out->icon_settings, "notify::gtk-application-prefer-dark-theme",
+                        G_CALLBACK (time_out_theme_changed), time_out);
+    }
 
   /* Create label for displaying the remaining time until the next break */
   time_out->time_label = gtk_label_new (_("Inactive"));
@@ -992,6 +1067,10 @@ time_out_free (ChronoGuardHost plugin,
       g_array_free (time_out->message_groups, TRUE);
       time_out->message_groups = NULL;
     }
+
+  /* Stop listening for theme changes before the widgets go away. */
+  if (time_out->icon_settings != NULL)
+    g_signal_handlers_disconnect_by_data (time_out->icon_settings, time_out);
 
   /* Destroy the plugin widgets */
   gtk_widget_destroy (time_out->hvbox);
@@ -2651,7 +2730,7 @@ time_out_configure (ChronoGuardHost plugin,
   gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
   gtk_widget_show (checkbutton);
 
-  checkbutton = gtk_check_button_new_with_label (_("Strict mode (no postpone or skip)"));
+  checkbutton = gtk_check_button_new_with_label (_("Strict mode (no postpone or cancel)"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->strict_mode);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_strict_mode_toggled), time_out);
   gtk_container_add (GTK_CONTAINER (vbox), checkbutton);
@@ -2698,7 +2777,7 @@ time_out_configure (ChronoGuardHost plugin,
   gtk_widget_set_hexpand (spin, TRUE);
   gtk_widget_show (spin);
 
-  label = gtk_label_new (_("Skip/postpone disabled period (seconds):"));
+  label = gtk_label_new (_("Postpone/cancel disabled period (seconds):"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_grid_attach (GTK_GRID (grid), label, 0, 3, 1, 1);
   gtk_widget_show (label);
@@ -2841,12 +2920,16 @@ time_out_configure (ChronoGuardHost plugin,
     chronoguard_host_set_data (plugin, "break-preview-button", preview_button);
   }
 
-  label = gtk_label_new (_("Image file or folder:"));
+  label = gtk_label_new (_("Single image:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
   gtk_widget_show (label);
   filebutton = gtk_file_chooser_button_new (_("Select break image"),
                                             GTK_FILE_CHOOSER_ACTION_OPEN);
+  gtk_widget_set_tooltip_text (filebutton,
+      _("This single image, the folder below and the extra image files are "
+        "all merged into one list (duplicates removed, sorted by path). If "
+        "more than one image is configured they rotate at the interval below."));
   if (time_out->break_image_path != NULL)
     gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_image_path);
   g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_image_file_set), time_out);
@@ -2866,6 +2949,10 @@ time_out_configure (ChronoGuardHost plugin,
   gtk_widget_show (label);
   filebutton = gtk_file_chooser_button_new (_("Select image folder"),
                                             GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER);
+  gtk_widget_set_tooltip_text (filebutton,
+      _("Every supported image directly inside this folder is used (the "
+        "folder is not searched recursively, so subfolders are ignored). "
+        "Merged with the single image above and the extra files below."));
   if (time_out->break_image_dir != NULL)
     gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_image_dir);
   g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_image_dir_set), time_out);
@@ -2902,8 +2989,8 @@ time_out_configure (ChronoGuardHost plugin,
      * for text views, so the hint is drawn by a helper that watches the
      * buffer and shows or hides a label on top of the view. */
     gtk_widget_set_tooltip_text (image_view,
-        _("One image path per line. These are added to the folder above; "
-          "duplicates are ignored."));
+        _("One image path per line. These are merged with the single image "
+          "above and the folder above; duplicates are ignored."));
     if (time_out->break_image_list != NULL)
       {
         GtkTextBuffer *buf = gtk_text_view_get_buffer (GTK_TEXT_VIEW (image_view));
@@ -5131,7 +5218,7 @@ time_out_fade_in_step (gpointer user_data)
 }
 
 
-/* Re-enable the skip/postpone buttons after the disabled period expires. */
+/* Re-enable the postpone/cancel buttons after the disabled period expires. */
 static gboolean
 time_out_reenable_skip (gpointer user_data)
 {
@@ -5728,7 +5815,7 @@ time_out_start_lock_countdown (TimeOutPlugin *time_out)
   time_out_lock_screen_set_countdown_visible (time_out->lock_screen,
                                               !time_out->hide_break_countdown);
 
-  /* Disable skip/postpone briefly so the break cannot be dismissed by a
+  /* Disable postpone/cancel briefly so the break cannot be dismissed by a
    * stray click right after it appears (Safe Eyes style). */
   if (time_out->skip_disable_seconds > 0 && !time_out->strict_mode)
     {

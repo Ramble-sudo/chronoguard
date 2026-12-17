@@ -343,8 +343,8 @@ msgid "Resume automatically"
 msgstr "自动恢复"
 
 #: panel-plugin/chronoguard.c:2571
-msgid "Strict mode (no postpone or skip)"
-msgstr "严格模式（不允许推迟或跳过）"
+msgid "Strict mode (no postpone or cancel)"
+msgstr "严格模式（不允许推迟或取消）"
 
 #. --- Smart breaks (eye-protection logic) ---
 #: panel-plugin/chronoguard.c:2578
@@ -364,8 +364,8 @@ msgid "Notice before break (seconds, 0 = off):"
 msgstr "休息前提醒（秒，0 = 关闭）："
 
 #: panel-plugin/chronoguard.c:2618
-msgid "Skip/postpone disabled period (seconds):"
-msgstr "跳过/推迟禁用期（秒）："
+msgid "Postpone/cancel disabled period (seconds):"
+msgstr "推迟/取消禁用期（秒）："
 
 #: panel-plugin/chronoguard.c:2628
 msgid "Persist the internal state"
@@ -436,8 +436,8 @@ msgstr ""
 "的是锁屏，也不会真的锁定会话——锁上无法靠预览自己解除。"
 
 #: panel-plugin/chronoguard.c:2761
-msgid "Image file or folder:"
-msgstr "图片文件或文件夹："
+msgid "Single image:"
+msgstr "单张图片："
 
 #: panel-plugin/chronoguard.c:2765
 msgid "Select break image"
@@ -455,6 +455,18 @@ msgstr "图片文件夹（其中所有图片都会被使用）："
 msgid "Select image folder"
 msgstr "选择图片文件夹"
 
+msgid ""
+"This single image, the folder below and the extra image files are all merged "
+"into one list (duplicates removed, sorted by path). If more than one image "
+"is configured they rotate at the interval below."
+msgstr "这里选的单张图片、下面的文件夹和「额外图片文件」三者会合并成一份列表（去重、按路径排序）。配置了多张图片时，按下面的间隔自动切换。"
+
+msgid ""
+"Every supported image directly inside this folder is used (the folder is not "
+"searched recursively, so subfolders are ignored). Merged with the single "
+"image above and the extra files below."
+msgstr "使用该文件夹中（仅顶层，不递归子文件夹）所有受支持的图片，并与上面的单张图片和下面的额外图片文件合并。"
+
 #. --- Additional image files ---
 #. * A small list next to the folder: a folder is convenient for a set that
 #. * changes, a list is needed for three specific pictures kept in different
@@ -470,9 +482,9 @@ msgstr "额外图片文件："
 
 #: panel-plugin/chronoguard.c:2822
 msgid ""
-"One image path per line. These are added to the folder above; duplicates are "
-"ignored."
-msgstr "一行一个图片路径，会与上面的文件夹合并，重复的忽略。"
+"One image path per line. These are merged with the single image above and "
+"the folder above; duplicates are ignored."
+msgstr "一行一个图片路径，会与上面的单张图片和文件夹合并，重复的忽略。"
 
 #: panel-plugin/chronoguard.c:2852
 msgid "One image path per line, or use Add..."
@@ -674,7 +686,7 @@ msgstr "即将开始休息，请保存您的工作。"
 
 #: panel-plugin/chronoguard.c:5253
 msgid "Cancel this break"
-msgstr "取消本次休息"
+msgstr "取消休息"
 
 #: panel-plugin/chronoguard.c:5264
 #, c-format

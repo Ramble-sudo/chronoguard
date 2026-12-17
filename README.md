@@ -28,12 +28,15 @@ ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作�
 ### 配置界面（5 个标签页）
 点击插件属性后，配置界面分为 5 个标签页：
 1. **显示（Display）**：外观（图标 / 时间文字，两者不能同时隐藏）、**界面语言**与**休息窗口语言**（各自可选 跟随系统 / English / 简体中文）、以及**面板时间显示**（休息时间、提醒时间各有一个「显示为倒计时」开关，不勾选则显示具体时刻 HH:MM，以及「在面板上显示下一个提醒」开关）。
-2. **眼睛保护（Eye protection）**：休息时间设置（工作间隔/休息时长/推迟时长）、行为（允许推迟/取消/自动恢复/严格模式）、智能休息（空闲检测、预告、跳过禁用期、状态持久化、取消/推迟窗口、**休息结束时若仍空闲则启动屏保**及空闲判定秒数）。
+2. **眼睛保护（Eye protection）**：休息时间设置（工作间隔/休息时长/推迟时长）、行为（允许推迟/取消休息/自动恢复/严格模式）、智能休息（空闲检测、预告、**推迟/取消禁用期**（休息开始后的前几秒内「推迟」与「取消休息」都不可点）、状态持久化、取消/推迟窗口、**休息结束时若仍空闲则启动屏保**及空闲判定秒数）。
 3. **定时提醒（Timed reminders）**：完整移植 xfce4-timer-plugin 的闹钟引擎（见下），每个提醒可自定义**通知内容**。
 4. **休息动作（Break action）**：休息时显示或执行什么。
    - 动作选择：锁屏窗口 / 屏保 / 显示图片 / 播放视频 / 不显示内容（仅执行命令）。
    - 「显示图片」可选**单张图片、一个目录（扫描其中所有图片），或额外的图片文件列表**，
-     三者合并去重；通过「图片切换间隔」每 N 秒自动换一张（0 = 不切换）。
+     三者**不是三选一，而是合并使用**：单张图片 + 目录顶层（不递归子目录）中所有
+     受支持的图片 + 额外列表里的路径，去重后按完整路径排序，休息时从第一张开始
+     显示；配置了多张时，通过「图片切换间隔」每 N 秒自动换一张（0 = 不切换）。
+     若目录顶层没有受支持的图片，该目录不贡献图片，其余来源照常生效。
      「额外图片文件」是一个带边框的文本框，一行一个路径；右侧的**「添加…」**按钮可以
      一次多选图片、批量追加路径（已存在的行会被跳过，只接受 GdkPixbuf 能读的格式）。
    - 休息开始时执行命令（可与上述动作叠加）、淡入动画与时长。
@@ -62,6 +65,21 @@ ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作�
 - **随机提示语**：休息时随机显示护眼 / 活动提示。
 - **休息窗口文本**：使用「休息窗口语言」，该设置独立于界面语言，内置双语文本，无需系统语言包。休息窗口不再显示闹钟图标，只保留时间、提示语和按钮。
 - **仍空闲则启动屏保**：开启自动恢复后，休息结束的那一刻若用户仍离开（超过设定秒数无鼠标/键盘），不直接解锁回工作状态，而是启动屏保继续遮屏。
+
+### 图标与深色主题
+面板与托盘上显示的是同一个咖啡杯图标：
+
+| 文件 | 外观 | 使用场景 |
+|---|---|---|
+| `icons/scalable/chronoguard-break.svg` | 黑色描边（略加粗） | 浅色桌面主题 / 浅色面板 |
+| `icons/scalable/chronoguard-break-symbolic.svg` | GTK symbolic 图标，默认填充白色 | 深色桌面主题（自动切换） |
+| `icons/scalable/chronoguard.svg`、`icons/48x48/chronoguard.png` | 彩色时钟 | 设置/关于窗口与桌面条目图标 |
+
+程序启动时会按当前主题的背景亮度判断明暗：浅色主题用黑色 `chronoguard-break`，
+深色主题（含 `gtk-application-prefer-dark-theme` 或 `Adwaita-dark` 等）自动改用
+`chronoguard-break-symbolic`。该 symbolic 图标由 GTK 按当前前景色重着色（深色主题
+下为白色，浅色主题下为深色），因此任何配色都能看清；运行中切换主题或勾选「深色
+首选项」也会即时更新面板与托盘图标，无需重启。
 
 ### 休息提示（多组自定义）
 
@@ -162,7 +180,7 @@ ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作�
 | 用配置的字体渲染提示语，随机抽一条真实的 | **不真的锁屏**：锁上无法靠 5 秒超时解除 |
 | 图片全屏铺满并按间隔轮播 | 不执行「休息命令」（它会活过预览） |
 | 视频真的全屏播放 | 不做淡入动画（否则头几秒看不出位置） |
-| 显示取消 / 延迟 / 锁定按钮 | |
+| 显示取消休息 / 推迟 / 锁定按钮 | |
 
 > **图片模式下的「位置」指的是提示面板，不是窗口**。全屏图片的动作里，
 > 窗口必须铺满整块屏幕才有意义，能移动的只有上面那块提示面板。所以在
@@ -218,7 +236,7 @@ ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作�
 - **列表实时显示**：运行中的时刻型提醒在「时间」列显示 `设定值 → 剩余`（例如 `14:00 → 22:21:42`），间隔型显示 `每 30 分钟 → 10:22`，每秒刷新。倒计时型只显示剩余时间，避免与设定时长重复。超过 24 小时的剩余时间以 `5d 15:40` 形式显示。
 - 时刻型提醒到达后会自动指向**次日同一时刻**，相当于每日提醒；倒计时型到达后停止。
 - 每个提醒可自定义**通知内容**（留空则使用默认文案）。
-- **面板显示**：灰度咖啡杯（休息）+ 提醒日历图标 + 最近一个活跃提醒的倒计时或具体时刻。
+- **面板显示**：黑色加粗咖啡杯（休息）+ 提醒日历图标 + 最近一个活跃提醒的倒计时或具体时刻。深色桌面主题下自动改用白色 symbolic 版本（见「图标与深色主题」）。
 - 所有提醒配置持久化到 rc 文件。
 
 ### 语言
@@ -520,7 +538,7 @@ Linux 桌面都支持）。构建时需要 `ayatana-appindicator3-0.1` 或 `appi
 | `break-video-path` | 「播放视频」休息动作的视频文件路径 |
 | `chronoguard-break-command-enabled` | 是否在休息开始时执行命令（独立于休息动作，可叠加） |
 | `break-command` | 休息开始时执行的命令行（经 shell 运行，不等待、不收集输出） |
-| `chronoguard-break-image-path` | 自定义图片路径 |
+| `chronoguard-break-image-path` | 单张图片路径（与 `break-image-dir`、`break-image-list` 合并使用） |
 | `chronoguard-fade-in` / `chronoguard-fade-in-duration-ms` | 淡入及持续时间 |
 | `chronoguard-random-messages` | 随机提示语总开关 |
 | `chronoguard-use-default-messages` | 内置的 6 条默认提示语是否参与随机（默认 `true`；关掉则只用自定义组） |
@@ -529,7 +547,7 @@ Linux 桌面都支持）。构建时需要 `ayatana-appindicator3-0.1` 或 `appi
 | `chronoguard-break-position-x` / `chronoguard-break-position-y` | 休息窗口中心相对屏幕中心的**百分比**，`100%` = 半屏宽/半屏高；`0,0` = 居中，X 右正、**Y 上正** |
 | `chronoguard-break-offset-x` / `chronoguard-break-offset-y` | **2.2.1 的旧键**，像素偏移，X 右正、Y 下正。只读一次换算成百分比，新写入不再使用 |
 | `chronoguard-break-window-x` / `chronoguard-break-window-y` | **2.2.0 的旧键**，绝对左上角坐标，`-1` = 居中。只读一次用于迁移，新写入不再使用 |
-| `chronoguard-allow-cancel` / `chronoguard-cancel-window-seconds` | 允许取消及可点击时间窗 |
+| `chronoguard-allow-cancel` / `chronoguard-cancel-window-seconds` | 允许取消休息及可点击时间窗 |
 | `chronoguard-allow-postpone` / `chronoguard-postpone-window-seconds` | 允许推迟及可点击时间窗 |
 | `chronoguard-ui-language` | 界面语言（0 跟随系统 / 1 英文 / 2 简体中文） |
 | `chronoguard-break-window-language` | 休息窗口语言（0 跟随系统 / 1 英文 / 2 简体中文），独立于界面语言 |
@@ -538,9 +556,9 @@ Linux 桌面都支持）。构建时需要 `ayatana-appindicator3-0.1` 或 `appi
 | `chronoguard-display-reminder` | 面板是否显示下一个提醒 |
 | `chronoguard-resume-screensaver` | 休息结束时若仍空闲则启动屏保 |
 | `chronoguard-resume-idle-seconds` | 判定"仍空闲"所需的空闲秒数 |
-| `chronoguard-skip-disable-seconds` | 跳过休息后的禁用期 |
+| `chronoguard-skip-disable-seconds` | 休息开始后「推迟」和「取消休息」按钮的禁用期（秒）；期内两个按钮都变灰，到期后一起恢复 |
 | `chronoguard-persist-state` | 持久化运行状态 |
-| `break-image-dir` | 休息图片目录，扫描其中的图片并与单张图片、文件列表合并 |
+| `break-image-dir` | 休息图片目录：扫描顶层（不递归）受支持的图片，并与单张图片、文件列表合并、去重、按路径排序 |
 | `break-image-list` | 额外图片文件，一行一个路径 |
 | `chronoguard-image-rotate-seconds` | 图片切换间隔（秒），0 表示只显示第一张 |
 | `chronoguard-display-time` | 面板是否显示时间文字（true 显示 h:mm:ss，false 只留图标）。2.1.0 起取代旧的 display-seconds / display-hours |

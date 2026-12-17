@@ -25,6 +25,11 @@
 
 typedef struct _TimeOutPlugin TimeOutPlugin;
 
+/* Name of the break icon that matches the current desktop theme:
+ * "chronoguard-break" (black glyph) on light themes, and the GTK-symbolic
+ * white variant on dark themes. Implemented in chronoguard.c. */
+const gchar *chronoguard_break_icon_name (void);
+
 
 
 #endif /* !__TIME_OUT_H__ */

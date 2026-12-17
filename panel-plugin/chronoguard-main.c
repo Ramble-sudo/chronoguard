@@ -83,12 +83,35 @@ complete_menu (void)
   gtk_widget_show_all (menu);
 }
 
+/* ---- Theme-aware tray icon ------------------------------------------- */
+
+static AppIndicator *the_indicator = NULL;
+
+static void
+tray_refresh_icon (void)
+{
+  if (the_indicator != NULL)
+    app_indicator_set_icon (the_indicator, chronoguard_break_icon_name ());
+}
+
+static void
+tray_theme_changed (GObject    *settings,
+                    GParamSpec *pspec,
+                    gpointer    user_data)
+{
+  (void) settings;
+  (void) pspec;
+  (void) user_data;
+  tray_refresh_icon ();
+}
+
 /* ---- Main ------------------------------------------------------------ */
 
 int
 main (int argc, char **argv)
 {
   AppIndicator *indicator;
+  GtkSettings  *settings;
 
   gtk_init (&argc, &argv);
 
@@ -100,14 +123,25 @@ main (int argc, char **argv)
   complete_menu ();
 
   indicator = app_indicator_new ("chronoguard",
-                                 "chronoguard-break",
+                                 chronoguard_break_icon_name (),
                                  APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+  the_indicator = indicator;
   app_indicator_set_status (indicator, APP_INDICATOR_STATUS_ACTIVE);
   app_indicator_set_title (indicator, "ChronoGuard");
-  app_indicator_set_icon (indicator, "chronoguard-break");
+  app_indicator_set_icon (indicator, chronoguard_break_icon_name ());
   app_indicator_set_label (indicator, "0:00:00", "00:00:00");
   app_indicator_set_menu (indicator,
                           GTK_MENU (chronoguard_tray_get_menu (tray)));
+
+  /* Follow light/dark theme changes while running. */
+  settings = gtk_settings_get_default ();
+  if (settings != NULL)
+    {
+      g_signal_connect (settings, "notify::gtk-theme-name",
+                        G_CALLBACK (tray_theme_changed), NULL);
+      g_signal_connect (settings, "notify::gtk-application-prefer-dark-theme",
+                        G_CALLBACK (tray_theme_changed), NULL);
+    }
 
   chronoguard_tray_set_indicator (tray, indicator);
   chronoguard_tray_register_indicator (indicator);

@@ -171,7 +171,7 @@ xfce4-panel -r
 /usr/lib/xfce4/panel/plugins/libchronoguard.so
 /usr/share/xfce4/panel/plugins/chronoguard.desktop
 /usr/share/locale/<lang>/LC_MESSAGES/chronoguard.mo
-/usr/share/icons/hicolor/{48x48,scalable}/apps/chronoguard*
+/usr/share/icons/hicolor/{48x48,scalable}/apps/chronoguard*   # 含 chronoguard-break-symbolic.svg
 ```
 
 `libdir` / `bindir` 的确切值取决于发行版（例如 Fedora 上可能是 `/usr/lib64`），
@@ -198,7 +198,7 @@ xfce4-panel -r
 ~/.local/lib/xfce4/panel/plugins/libchronoguard.so
 ~/.local/share/xfce4/panel/plugins/chronoguard.desktop
 ~/.local/share/locale/<lang>/LC_MESSAGES/chronoguard.mo
-~/.local/share/icons/hicolor/{48x48,scalable}/apps/chronoguard*
+~/.local/share/icons/hicolor/{48x48,scalable}/apps/chronoguard*   # 含 chronoguard-break-symbolic.svg（深色主题白色图标）
 ```
 
 `~/.local` 本来就在 XFCE 的默认搜索路径里，通常不需要改 `XDG_DATA_DIRS`。
