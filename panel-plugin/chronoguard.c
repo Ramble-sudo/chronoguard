@@ -810,21 +810,42 @@ chronoguard_theme_is_dark (void)
   return dark;
 }
 
+/* Name of the icon to use for the current theme: the black glyph on light
+ * themes, the GTK-symbolic (recoloured white) variant on dark ones. */
+static const gchar *
+chronoguard_icon_name_for_theme (const gchar *light_name,
+                                 const gchar *symbolic_name)
+{
+  return chronoguard_theme_is_dark () ? symbolic_name : light_name;
+}
+
 /* Name of the break icon to use for the current theme. Shared with the
  * standalone tray front-end (chronoguard-main.c). */
 const gchar *
 chronoguard_break_icon_name (void)
 {
-  return chronoguard_theme_is_dark () ? "chronoguard-break-symbolic"
-                                      : "chronoguard-break";
+  return chronoguard_icon_name_for_theme ("chronoguard-break",
+                                          "chronoguard-break-symbolic");
+}
+
+/* Name of the panel's "next reminder" icon for the current theme. */
+const gchar *
+chronoguard_reminder_icon_name (void)
+{
+  return chronoguard_icon_name_for_theme ("chronoguard-reminder",
+                                          "chronoguard-reminder-symbolic");
 }
 
 static void
-time_out_update_break_icon (TimeOutPlugin *time_out)
+time_out_update_icons (TimeOutPlugin *time_out)
 {
   if (time_out->panel_icon != NULL)
     gtk_image_set_from_icon_name (GTK_IMAGE (time_out->panel_icon),
                                   chronoguard_break_icon_name (),
+                                  GTK_ICON_SIZE_DIALOG);
+  if (time_out->reminder_icon != NULL)
+    gtk_image_set_from_icon_name (GTK_IMAGE (time_out->reminder_icon),
+                                  chronoguard_reminder_icon_name (),
                                   GTK_ICON_SIZE_DIALOG);
 }
 
@@ -835,7 +856,7 @@ time_out_theme_changed (GObject    *settings,
 {
   (void) settings;
   (void) pspec;
-  time_out_update_break_icon ((TimeOutPlugin *) user_data);
+  time_out_update_icons ((TimeOutPlugin *) user_data);
 }
 
 static TimeOutPlugin*
@@ -965,7 +986,7 @@ time_out_new (ChronoGuardHost plugin)
   gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->panel_icon, TRUE, TRUE, 0);
   gtk_widget_show (time_out->panel_icon);
 
-  /* Swap between the black and the white symbolic break icon when the user
+  /* Swap between the black and the white symbolic icons when the user
    * changes theme or toggles "prefer dark" while the plugin is running. */
   time_out->icon_settings = gtk_settings_get_default ();
   if (time_out->icon_settings != NULL)
@@ -983,10 +1004,12 @@ time_out_new (ChronoGuardHost plugin)
   gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->time_label, TRUE, TRUE, 0);
   gtk_widget_show (time_out->time_label);
 
-  /* Create the next-reminder icon (same eye icon) + countdown label */
-  /* Use a distinct clock/alarm icon so the reminder group is visually
-   * separable from the break-time (eye) icon next to it. */
-  time_out->reminder_icon = gtk_image_new_from_icon_name ("appointment-new", GTK_ICON_SIZE_DIALOG);
+  /* Create the next-reminder icon + countdown label. Use a distinct alarm
+   * clock icon so the reminder group is visually separable from the coffee
+   * cup next to it; like the break icon it is monochrome black on light
+   * themes and a white symbolic variant on dark themes. */
+  time_out->reminder_icon = gtk_image_new_from_icon_name (chronoguard_reminder_icon_name (),
+                                                          GTK_ICON_SIZE_DIALOG);
   gtk_image_set_pixel_size (GTK_IMAGE (time_out->reminder_icon),
                             chronoguard_host_icon_size (time_out->host));
   gtk_box_pack_start (GTK_BOX (time_out->hvbox), time_out->reminder_icon, TRUE, TRUE, 0);

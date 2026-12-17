@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <!-- steam-free alarm clock: monochrome outline, same visual weight as chronoguard-break.svg -->
+  <!-- bells -->
+  <path d="M13.2 12.4 L9.6 8.8" fill="none" stroke="#000000" stroke-width="3.4" stroke-linecap="round"/>
+  <path d="M34.8 12.4 L38.4 8.8" fill="none" stroke="#000000" stroke-width="3.4" stroke-linecap="round"/>
+  <!-- top button / stem -->
+  <path d="M24 9.2 V11.4" fill="none" stroke="#000000" stroke-width="3.0" stroke-linecap="round"/>
+  <!-- feet -->
+  <path d="M14.6 37.6 L11.2 41.6" fill="none" stroke="#000000" stroke-width="3.4" stroke-linecap="round"/>
+  <path d="M33.4 37.6 L36.8 41.6" fill="none" stroke="#000000" stroke-width="3.4" stroke-linecap="round"/>
+  <!-- clock body -->
+  <circle cx="24" cy="25.5" r="14.2" fill="none" stroke="#000000" stroke-width="2.9"/>
+  <!-- hands -->
+  <path d="M24 17.5 V25.5 L29.8 29" fill="none" stroke="#000000" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- center pin -->
+  <circle cx="24" cy="25.5" r="1.7" fill="#000000"/>
+</svg>
