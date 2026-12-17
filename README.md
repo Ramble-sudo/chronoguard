@@ -73,11 +73,11 @@ ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作�
 |---|---|---|
 | `icons/scalable/chronoguard-break.svg` | 黑色描边咖啡杯（略加粗） | 浅色桌面主题 / 浅色面板（眼睛保护） |
 | `icons/scalable/chronoguard-break-symbolic.svg` | GTK symbolic 图标，默认填充白色 | 深色桌面主题（眼睛保护，自动切换） |
-| `icons/scalable/chronoguard-reminder.svg` | 黑色描边闹钟 | 浅色桌面主题 / 浅色面板（定时提醒） |
+| `icons/scalable/chronoguard-reminder.svg` | 黑色描边圆形时钟（沿用原 `appointment-new` 的时钟样式，同线宽重绘） | 浅色桌面主题 / 浅色面板（定时提醒） |
 | `icons/scalable/chronoguard-reminder-symbolic.svg` | GTK symbolic 图标，默认填充白色 | 深色桌面主题（定时提醒，自动切换） |
 | `icons/scalable/chronoguard.svg`、`icons/48x48/chronoguard.png` | 彩色时钟 | 设置/关于窗口与桌面条目图标 |
 
-眼睛保护的咖啡杯与定时提醒的闹钟采用同一套画风（黑色单色描边、同样线宽）。
+眼睛保护的咖啡杯与定时提醒的圆形时钟采用同一套画风（黑色单色描边、同样线宽，且不取代系统图标主题里的 `appointment-new`）。
 程序启动时会按当前主题的背景亮度判断明暗：浅色主题用黑色 `chronoguard-break` /
 `chronoguard-reminder`，深色主题（含 `gtk-application-prefer-dark-theme` 或
 `Adwaita-dark` 等）自动改用 `chronoguard-break-symbolic` /
@@ -240,7 +240,7 @@ ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作�
 - **列表实时显示**：运行中的时刻型提醒在「时间」列显示 `设定值 → 剩余`（例如 `14:00 → 22:21:42`），间隔型显示 `每 30 分钟 → 10:22`，每秒刷新。倒计时型只显示剩余时间，避免与设定时长重复。超过 24 小时的剩余时间以 `5d 15:40` 形式显示。
 - 时刻型提醒到达后会自动指向**次日同一时刻**，相当于每日提醒；倒计时型到达后停止。
 - 每个提醒可自定义**通知内容**（留空则使用默认文案）。
-- **面板显示**：黑色加粗咖啡杯（休息）+ 黑色描边闹钟（提醒）+ 最近一个活跃提醒的倒计时或具体时刻；深色桌面主题下两者都自动改用白色 symbolic 版本（见「图标与深色主题」）。
+- **面板显示**：黑色加粗咖啡杯（休息）+ 黑色描边圆形时钟（提醒）+ 最近一个活跃提醒的倒计时或具体时刻；深色桌面主题下两者都自动改用白色 symbolic 版本（见「图标与深色主题」）。
 - 所有提醒配置持久化到 rc 文件。
 
 ### 语言
