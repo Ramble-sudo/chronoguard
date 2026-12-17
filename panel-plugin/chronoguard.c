@@ -1506,9 +1506,15 @@ time_out_size_changed (ChronoGuardHost plugin,
   g_return_val_if_fail (plugin != NULL, FALSE);
   g_return_val_if_fail (time_out != NULL, FALSE);
 
-  /* Update icon size */
+  /* Update icon size.  Both icons (break and reminder) must follow the panel
+   * size: at plugin creation the panel has not settled on its final icon size
+   * yet, so the reminder icon would otherwise stay at its initial, smaller
+   * size and look mismatched next to the break icon. */
   gtk_image_set_pixel_size (GTK_IMAGE (time_out->panel_icon),
 			    chronoguard_host_icon_size (time_out->host));
+  if (time_out->reminder_icon != NULL)
+    gtk_image_set_pixel_size (GTK_IMAGE (time_out->reminder_icon),
+			      chronoguard_host_icon_size (time_out->host));
 
   /* Update widget size */
   if (chronoguard_host_get_mode (plugin) == CHRONOGUARD_HOST_HORIZONTAL)
