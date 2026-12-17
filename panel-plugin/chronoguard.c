@@ -839,14 +839,22 @@ chronoguard_reminder_icon_name (void)
 static void
 time_out_update_icons (TimeOutPlugin *time_out)
 {
+  gint icon_size = chronoguard_host_icon_size (time_out->host);
+
   if (time_out->panel_icon != NULL)
-    gtk_image_set_from_icon_name (GTK_IMAGE (time_out->panel_icon),
-                                  chronoguard_break_icon_name (),
-                                  GTK_ICON_SIZE_DIALOG);
+    {
+      gtk_image_set_from_icon_name (GTK_IMAGE (time_out->panel_icon),
+                                    chronoguard_break_icon_name (),
+                                    GTK_ICON_SIZE_DIALOG);
+      gtk_image_set_pixel_size (GTK_IMAGE (time_out->panel_icon), icon_size);
+    }
   if (time_out->reminder_icon != NULL)
-    gtk_image_set_from_icon_name (GTK_IMAGE (time_out->reminder_icon),
-                                  chronoguard_reminder_icon_name (),
-                                  GTK_ICON_SIZE_DIALOG);
+    {
+      gtk_image_set_from_icon_name (GTK_IMAGE (time_out->reminder_icon),
+                                    chronoguard_reminder_icon_name (),
+                                    GTK_ICON_SIZE_DIALOG);
+      gtk_image_set_pixel_size (GTK_IMAGE (time_out->reminder_icon), icon_size);
+    }
 }
 
 static void
