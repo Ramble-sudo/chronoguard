@@ -553,7 +553,6 @@ Debian 系的 AppIndicator 包名。
 
 ```
 dist/arch/chronoguard-2.2.4-1-x86_64.pkg.tar.zst
-dist/arch/chronoguard-debug-2.2.4-1-x86_64.pkg.tar.zst
 dist/deb/chronoguard_2.2.4-1_debian12_bookworm_amd64.deb
 dist/deb/chronoguard_2.2.4-1_debian13_trixie_amd64.deb
 ```
