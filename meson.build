@@ -1,7 +1,7 @@
 project(
   'chronoguard',
   'c',
-version : '2.2.3',
+version : '2.2.4',
   license : 'GPL-2.0-or-later',
   meson_version : '>= 0.54.0',
   default_options : ['c_std=gnu11', 'buildtype=debugoptimized', 'warning_level=2']

@@ -1,3 +1,20 @@
+chronoguard (2.2.4-1) unstable; urgency=medium
+
+  * Release 2.2.4: theme-aware black/white icons for the break cup and the
+    reminder clock, complete postpone/cancel disabled period, unified wording
+    and documented image source merging.
+  * Break icon is a bolder coffee cup; both break and reminder icons switch to
+    a white symbolic variant on dark desktop themes and refresh at runtime.
+  * Fix the reminder icon not following panel size changes, which left it
+    smaller than the break icon.
+  * The postponed/cancelled disabled period now applies to both the postpone
+    and the cancel button; Chinese wording unified to 推迟 / 取消休息.
+  * Image breaks merge the single file, the top-level folder scan and the
+    extra file list (duplicates removed, sorted by path); documented in the UI
+    tooltips and README.
+
+ -- ramble <ramble@users.noreply.github.com>  Thu, 17 Dec 2026 16:58:00 +0800
+
 chronoguard (2.2.3-1) unstable; urgency=medium
 
   * Release 2.2.3: add a standalone tray executable sharing the panel plugin core.

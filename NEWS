@@ -1,3 +1,39 @@
+2.2.4 (2026-12-17)
+=====
+The break and reminder icons follow the desktop theme, the disabled period
+covers both escape buttons, and wording and image-source documentation are
+unified.
+
+The eye-protection coffee cup and the reminder clock are monochrome black on
+light themes and switch to a white GTK symbolic variant on dark ones. The
+choice is made at startup from the theme background luminance and refreshed
+while running when the theme or "prefer dark" changes, in both the panel plugin
+and the standalone tray program. The cup is slightly bolder than before and the
+reminder is a plain round clock (the original appointment-new look) sized and
+weighted to match it.
+
+That exposed a sizing bug: the reminder icon did not follow panel size changes
+and stayed at its initial smaller pixel size next to the cup. It now resizes
+together with the break icon, and theme swaps reapply the pixel size too.
+
+The configured "postpone/cancel disabled period" was only disabling Postpone;
+Cancel break stayed clickable. Both buttons are now disabled for the period and
+re-enabled together. The Chinese UI uses one pair of terms, 推迟 and 取消休息,
+across the settings dialog, lock screen, pre-break notice, translations and
+docs; the English strings and comments follow the same naming.
+
+For image breaks the single image, the folder and the extra file list are not
+alternatives: they are merged into one list, deduplicated and sorted by full
+path, then rotated when more than one image is configured and the interval is
+positive. A folder contributes only supported images directly inside it (no
+recursion); zero images simply leaves the break background empty. The three
+settings now carry tooltips explaining this and README was updated.
+
+English source strings changed msgids in the translation catalogue; the Chinese
+translation now has 250 entries and passes msgfmt --check. debian/install and
+icons/meson.build include the new symbolic icons.
+
+
 2.2.3 (2026-12-16)
 =====
 A standalone system-tray executable is now built alongside the Xfce panel
