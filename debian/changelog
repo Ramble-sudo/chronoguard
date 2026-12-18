@@ -1,3 +1,16 @@
+chronoguard (2.2.5-1) unstable; urgency=medium
+
+  * Release 2.2.5: cross-fade duration setting for rotating break images.
+  * New rc key chronoguard-image-fade-ms (milliseconds, 0 = off, default 500,
+    maximum 10000) with a spin button in the Break action tab.
+  * The break window uses two image layers per monitor in a GtkOverlay so
+    image switches fade smoothly and all monitors update in sync; the first
+    image of a break and previews still appear immediately.
+  * Chinese translation updated (253 entries, passes msgfmt --check) and
+    README documents the new setting and rc key.
+
+ -- ramble <ramble@users.noreply.github.com>  Fri, 18 Dec 2026 11:05:00 +0800
+
 chronoguard (2.2.4-1) unstable; urgency=medium
 
   * Release 2.2.4: theme-aware black/white icons for the break cup and the

@@ -1,3 +1,25 @@
+2.2.5 (2026-12-18)
+=====
+Rotating break images now cross-fade over a configurable duration.
+
+When the break action shows images and more than one is configured, the switch
+used to replace the picture abruptly. There is a new "Image cross-fade
+(milliseconds, 0 = off)" spin button below the rotation interval in the Break
+action tab, stored as chronoguard-image-fade-ms (default 500, maximum 10000;
+0 swaps instantly). The first image of a break and previews still appear
+immediately.
+
+The full-screen break window now keeps two image layers per monitor inside a
+GtkOverlay: the committed picture on the base layer and the incoming one on a
+pass-through fade layer whose opacity is animated in 30 ms steps against the
+monotonic clock. Only the opacity changes per tick, so the background image is
+loaded once per switch rather than every frame. All monitors fade together,
+which also fixes other monitors not updating when the image rotated.
+
+The Chinese translation gained the two new strings (now 253 entries) and passes
+msgfmt --check; README documents the setting and the new rc key.
+
+
 2.2.4 (2026-12-17)
 =====
 The break and reminder icons follow the desktop theme, the disabled period

@@ -2,7 +2,7 @@
 
 **护眼定时休息 + 事件定时提醒** —— 轻量级，既能作为 XFCE 面板插件，也能作为独立托盘程序。
 
-当前版本：**2.2.4**（变更历史见 [`NEWS`](NEWS)，中文详细说明见 [`CHANGELOG-2.2.4.zh_CN.md`](CHANGELOG-2.2.4.zh_CN.md)，上一版见 [`CHANGELOG-2.2.3.zh_CN.md`](CHANGELOG-2.2.3.zh_CN.md)）
+当前版本：**2.2.5**（变更历史见 [`NEWS`](NEWS)，中文详细说明见 [`CHANGELOG-2.2.5.zh_CN.md`](CHANGELOG-2.2.5.zh_CN.md)，上一版见 [`CHANGELOG-2.2.4.zh_CN.md`](CHANGELOG-2.2.4.zh_CN.md)）
 
 ChronoGuard 在工作时定期提醒你休息、保护眼睛，同时也能作为定时器在指定时刻提醒你处理事件。它占用资源极小，不依赖 Electron 等重型运行时。
 
@@ -271,16 +271,16 @@ ChronoGuard 既可以下载现成的二进制包用系统包管理器本地安�
 
 ### 0. 二进制包本地安装（推荐，不用编译）
 
-`dist/` 与 [GitHub Release](https://github.com/Ramble-sudo/chronoguard/releases/tag/v2.2.4)
+`dist/` 与 [GitHub Release](https://github.com/Ramble-sudo/chronoguard/releases/tag/v2.2.5)
 提供按发行版构建好的包，用系统包管理器直接安装（Release 里同时附有各包的
 `SHA256SUMS.*`，可用于校验下载）：
 
 | 发行版 | 文件 | 安装命令 |
 |---|---|---|
-| Arch Linux | `dist/arch/chronoguard-2.2.4-1-x86_64.pkg.tar.zst` | `sudo pacman -U chronoguard-2.2.4-1-x86_64.pkg.tar.zst` |
-| Debian 12 bookworm | `dist/deb/chronoguard_2.2.4-1_debian12_bookworm_amd64.deb` | `sudo apt install ./chronoguard_2.2.4-1_debian12_bookworm_amd64.deb` |
-| Debian 13 trixie | `dist/deb/chronoguard_2.2.4-1_debian13_trixie_amd64.deb` | `sudo apt install ./chronoguard_2.2.4-1_debian13_trixie_amd64.deb` |
-| Ubuntu 24.04 noble | `chronoguard_2.2.4-1_ubuntu2404_noble_amd64.deb`（Release 附件） | `sudo apt install ./chronoguard_2.2.4-1_ubuntu2404_noble_amd64.deb` |
+| Arch Linux | `dist/arch/chronoguard-2.2.5-1-x86_64.pkg.tar.zst` | `sudo pacman -U chronoguard-2.2.5-1-x86_64.pkg.tar.zst` |
+| Debian 12 bookworm | `dist/deb/chronoguard_2.2.5-1_debian12_bookworm_amd64.deb` | `sudo apt install ./chronoguard_2.2.5-1_debian12_bookworm_amd64.deb` |
+| Debian 13 trixie | `dist/deb/chronoguard_2.2.5-1_debian13_trixie_amd64.deb` | `sudo apt install ./chronoguard_2.2.5-1_debian13_trixie_amd64.deb` |
+| Ubuntu 24.04 noble | `chronoguard_2.2.5-1_ubuntu2404_noble_amd64.deb`（Release 附件） | `sudo apt install ./chronoguard_2.2.5-1_ubuntu2404_noble_amd64.deb` |
 
 `apt install ./xxx.deb` 会自动从软件源补齐运行依赖；`pacman -U` 不会自动装
 依赖，缺少的库需先 `sudo pacman -S --needed glib2 gtk3 xfce4-panel libxfce4ui
