@@ -1,6 +1,6 @@
 pkgbase = chronoguard
 	pkgdesc = Eye-friendly timed break reminders and event alarms (Xfce panel plugin + standalone tray app)
-	pkgver = 2.2.4
+	pkgver = 2.2.5
 	pkgrel = 1
 	url = https://github.com/Ramble-sudo/chronoguard
 	arch = x86_64
@@ -36,9 +36,9 @@ pkgbase = chronoguard
 	optdepends = vlc: alternative video player for breaks
 	optdepends = ffmpeg: ffplay fallback for video breaks
 	options = !lto
-	source = chronoguard-2.2.4.tar.gz::https://github.com/Ramble-sudo/chronoguard/archive/791f63656bedc25cc41d95320b32be009a01fb50.tar.gz
+	source = chronoguard-2.2.5.tar.gz::https://github.com/Ramble-sudo/chronoguard/archive/ca7b0f63508335164e142cc7662f1c99fb56c952.tar.gz
 	source = 0001-include-locale-h-for-setlocale-and-LC_ALL.patch
-	sha256sums = 4b49cfa4d60f456e23bf491a59b174c0dadc4216b029ab37e735f91dfbaffdc4
+	sha256sums = e767d991308906011fcc9d6da238606fea50a8a34a714b9068d69a21cdc90d58
 	sha256sums = 1ac214a24287b33e9f97e5b356e23193b9245eefb4c195be381e4625d409498c
 
 pkgname = chronoguard
