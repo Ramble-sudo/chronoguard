@@ -501,15 +501,25 @@ msgstr "添加…"
 msgid "Pick image files and append their paths to the list on the left."
 msgstr "选择一个或多个图片文件，把路径追加到左侧的列表中。"
 
-#: panel-plugin/chronoguard.c:2902
+#: panel-plugin/chronoguard.c:3115
 msgid "Switch image every (seconds, 0 = never):"
 msgstr "图片切换间隔（秒，0 表示不切换）："
 
-#. Rows 5 and 6 are free: the image widgets occupy 1-4 and the command block
-#. * starts at 7. The video widgets used to be packed into row 2, which the
-#. * image folder already owned, so GTK drew "Image folder" and "Video file"
-#. * on top of each other.
-#: panel-plugin/chronoguard.c:2918
+#: panel-plugin/chronoguard.c:3127
+msgid "Image cross-fade (milliseconds, 0 = off):"
+msgstr "图片交叉淡入淡出（毫秒，0 表示关闭）："
+
+#: panel-plugin/chronoguard.c:3130
+msgid ""
+"How long the transition between two images takes when they rotate. 0 swaps "
+"the picture instantly."
+msgstr "图片轮换时两张图片之间的过渡时长。0 表示立即切换。"
+
+#. Video and command rows follow the image block (which now occupies rows
+#. * 1-5). The video widgets used to be packed into row 2, which the image
+#. * folder already owned, so GTK drew "Image folder" and "Video file" on top
+#. * of each other.
+#: panel-plugin/chronoguard.c:3146
 msgid "Video file:"
 msgstr "视频文件："
 

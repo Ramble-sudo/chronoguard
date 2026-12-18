@@ -45,8 +45,25 @@ static void     time_out_lock_screen_move_anchored (TimeOutLockScreen      *lock
 static void     time_out_lock_screen_place_content_in_monitor (TimeOutLockScreen  *lock_screen,
                                                                const GdkRectangle *monitor);
 static void     time_out_lock_screen_reposition_image_content (TimeOutLockScreen     *lock_screen);
-static void     time_out_lock_screen_apply_image_css (GtkWidget            *window,
-                                                      const gchar          *css);
+static GtkWidget *time_out_lock_screen_layer_new      (void);
+static void     time_out_lock_screen_layer_set_css    (GtkWidget             *layer,
+                                                       const gchar           *image_css);
+static void     time_out_lock_screen_update_base_layers (TimeOutLockScreen  *lock_screen,
+                                                       const gchar           *image_css);
+static void     time_out_lock_screen_fade_layer_set_image (GtkWidget        *layer,
+                                                           const gchar      *image_css);
+static void     time_out_lock_screen_fade_layer_set_opacity (GtkWidget      *layer,
+                                                             gdouble        opacity);
+static void     time_out_lock_screen_update_fade_images (TimeOutLockScreen *lock_screen,
+                                                         const gchar       *image_css);
+static void     time_out_lock_screen_update_fade_opacity (TimeOutLockScreen *lock_screen,
+                                                          gdouble            opacity);
+static void     time_out_lock_screen_fade_cancel      (TimeOutLockScreen     *lock_screen);
+static void     time_out_lock_screen_fade_commit      (TimeOutLockScreen     *lock_screen);
+static void     time_out_lock_screen_fade_start       (TimeOutLockScreen     *lock_screen,
+                                                       const gchar           *image_css,
+                                                       gint                   duration_ms);
+static gboolean time_out_lock_screen_fade_step        (gpointer               user_data);
 static void     time_out_lock_screen_set_image_content_style (TimeOutLockScreen *lock_screen,
                                                               gboolean           enable);
 static void     time_out_lock_screen_apply_language (TimeOutLockScreen      *lock_screen);
@@ -88,10 +105,22 @@ struct _TimeOutLockScreen
   /* Whether the background image should cover all screens */
   guint           image_fullscreen : 1;
   gchar          *image_css;      /* CSS declarations used to paint the background image */
+  /* Cross-fade between rotating images. Each screen has two stacked image
+   * layers: the base layer shows the current picture, the fade layer shows the
+   * next one and its opacity is raised from 0 to 1. When the fade ends the new
+   * CSS is committed to the base layer, so the fully transparent fade layer
+   * never has to blend more than one transition. */
+  guint           image_fade_source;   /* source id while a cross-fade runs */
+  gint64          image_fade_start_time; /* monotonic start of the current fade */
+  gint            image_fade_duration_ms;
+  gdouble         image_fade_opacity;  /* current opacity of the fade layers */
+  gchar          *image_fade_target_css; /* CSS to commit when the fade ends */
 
   /* Widgets */
   GtkWidget      *window;
   GPtrArray      *image_windows;  /* extra per-monitor full-screen image windows */
+  GtkWidget      *image_base_layer; /* main-screen background image layer */
+  GtkWidget      *image_fade_layer; /* main-screen incoming image layer */
   GtkWidget      *content_box;    /* inner box, used for CSS fade-in */
   GtkCssProvider *opacity_provider;
   GtkCssProvider *image_content_provider; /* opaque, readable panel over dark images */
@@ -224,6 +253,11 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   lock_screen->language = TIME_OUT_LANG_AUTO;
   lock_screen->image_fullscreen = FALSE;
   lock_screen->image_css = NULL;
+  lock_screen->image_fade_source = 0;
+  lock_screen->image_fade_start_time = 0;
+  lock_screen->image_fade_duration_ms = 0;
+  lock_screen->image_fade_opacity = 0.0;
+  lock_screen->image_fade_target_css = NULL;
   lock_screen->image_content_provider = NULL;
   lock_screen->image_windows = g_ptr_array_new_with_free_func ((GDestroyNotify) gtk_widget_destroy);
   lock_screen->seat = NULL;
@@ -248,11 +282,36 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   gtk_window_set_default_size (GTK_WINDOW (lock_screen->window), 360, 200);
   gtk_widget_realize (lock_screen->window);
 
-  /* Create layout box */
-  vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
-  gtk_container_add (GTK_CONTAINER (lock_screen->window), vbox);
-  gtk_widget_show (vbox);
-  lock_screen->content_box = vbox;
+  /* Create the background stack: a base image layer, a fade layer on top of
+   * it for cross-fading and the content box at the top. The base layer is the
+   * main child so it always stretches to the whole window; the content box is
+   * an overlay child, which still honours its margins/alignment in the
+   * full-screen image layout. */
+  {
+    GtkWidget *overlay = gtk_overlay_new ();
+    GtkWidget *base_layer;
+    GtkWidget *fade_layer;
+
+    gtk_container_add (GTK_CONTAINER (lock_screen->window), overlay);
+
+    base_layer = time_out_lock_screen_layer_new ();
+    gtk_container_add (GTK_CONTAINER (overlay), base_layer);
+    lock_screen->image_base_layer = base_layer;
+
+    fade_layer = time_out_lock_screen_layer_new ();
+    gtk_overlay_add_overlay (GTK_OVERLAY (overlay), fade_layer);
+    gtk_overlay_set_overlay_pass_through (GTK_OVERLAY (overlay), fade_layer, TRUE);
+    lock_screen->image_fade_layer = fade_layer;
+
+    /* Create layout box */
+    vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+    gtk_overlay_add_overlay (GTK_OVERLAY (overlay), vbox);
+    gtk_widget_show (overlay);
+    gtk_widget_show (base_layer);
+    gtk_widget_show (fade_layer);
+    gtk_widget_show (vbox);
+    lock_screen->content_box = vbox;
+  }
 
   /* CSS opacity provider for the fade-in effect. Applying opacity to the
    * inner box (not the popup window itself) works even without a compositor,
@@ -372,6 +431,9 @@ time_out_lock_screen_finalize (GObject *object)
    * away, otherwise the timeout would fire on a destroyed widget. */
   time_out_lock_screen_stop_preview (lock_screen);
 
+  /* Stop any image cross-fade */
+  time_out_lock_screen_fade_cancel (lock_screen);
+
   /* Destroy fadeout if necessary */
   if (lock_screen->fadeout)
     time_out_fadeout_destroy (lock_screen->fadeout);
@@ -386,6 +448,7 @@ time_out_lock_screen_finalize (GObject *object)
   g_free (lock_screen->message_text);
   g_free (lock_screen->message_font);
   g_free (lock_screen->image_css);
+  g_free (lock_screen->image_fade_target_css);
 
   /* Release keyboard only if we hold the grab */
   if (lock_screen->seat_grabbed && lock_screen->seat != NULL)
@@ -933,20 +996,41 @@ time_out_lock_screen_place_window (TimeOutLockScreen *lock_screen)
       gtk_widget_set_app_paintable (win, TRUE);
 
       /* An empty GTK popup does not reliably render a CSS background. Put a
-       * child box in it that expands to fill the whole window and apply the
-       * background image CSS to that box instead. */
+       * stacked pair of child boxes in it that expand to fill the whole window
+       * and apply the background image CSS to those boxes instead: the base
+       * layer shows the current picture, the fade layer takes the incoming one
+       * during a rotation cross-fade, exactly like on the main screen. */
       {
-        GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
-        gchar     *css;
+        GtkWidget *overlay = gtk_overlay_new ();
+        GtkWidget *base_layer;
+        GtkWidget *fade_layer;
 
-        gtk_widget_set_hexpand (box, TRUE);
-        gtk_widget_set_vexpand (box, TRUE);
-        gtk_container_add (GTK_CONTAINER (win), box);
-        gtk_widget_show (box);
+        gtk_container_add (GTK_CONTAINER (win), overlay);
 
-        css = g_strdup_printf ("box { %s }", lock_screen->image_css);
-        time_out_lock_screen_apply_image_css (box, css);
-        g_free (css);
+        base_layer = time_out_lock_screen_layer_new ();
+        gtk_container_add (GTK_CONTAINER (overlay), base_layer);
+        time_out_lock_screen_layer_set_css (base_layer, lock_screen->image_css);
+
+        fade_layer = time_out_lock_screen_layer_new ();
+        gtk_overlay_add_overlay (GTK_OVERLAY (overlay), fade_layer);
+        gtk_overlay_set_overlay_pass_through (GTK_OVERLAY (overlay), fade_layer, TRUE);
+        if (lock_screen->image_fade_source != 0 &&
+            lock_screen->image_fade_target_css != NULL)
+          {
+            time_out_lock_screen_fade_layer_set_image (
+                fade_layer, lock_screen->image_fade_target_css);
+            time_out_lock_screen_fade_layer_set_opacity (
+                fade_layer, lock_screen->image_fade_opacity);
+          }
+        else
+          time_out_lock_screen_fade_layer_set_opacity (fade_layer, 0.0);
+
+        g_object_set_data (G_OBJECT (win), "cg-base-layer", base_layer);
+        g_object_set_data (G_OBJECT (win), "cg-fade-layer", fade_layer);
+
+        gtk_widget_show (overlay);
+        gtk_widget_show (base_layer);
+        gtk_widget_show (fade_layer);
       }
 
       gtk_widget_realize (win);
@@ -1642,31 +1726,261 @@ time_out_lock_screen_set_display_hours (TimeOutLockScreen *lock_screen,
 
 
 
-/* Apply a background-image CSS snippet to a window, keeping the provider
- * alive for as long as the window exists. */
+/* A background image layer: an expanding box that paints nothing unless a
+ * background-image CSS snippet is loaded into it. Every screen has two of
+ * them stacked in a GtkOverlay (base + fade) below the content box, so a
+ * change of picture can cross-fade instead of swapping in one frame. */
+static GtkWidget *
+time_out_lock_screen_layer_new (void)
+{
+  GtkWidget *layer = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+
+  gtk_widget_set_hexpand (layer, TRUE);
+  gtk_widget_set_vexpand (layer, TRUE);
+  return layer;
+}
+
+/* Attach the per-layer provider the first time and reuse it afterwards, so
+ * changing the picture never piles up CSS providers on the style context. */
+static GtkCssProvider *
+time_out_lock_screen_layer_provider (GtkWidget   *layer,
+                                     const gchar *key)
+{
+  GtkCssProvider *provider;
+
+  provider = g_object_get_data (G_OBJECT (layer), key);
+  if (provider == NULL)
+    {
+      provider = gtk_css_provider_new ();
+      gtk_style_context_add_provider (gtk_widget_get_style_context (layer),
+                                      GTK_STYLE_PROVIDER (provider),
+                                      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+      g_object_set_data_full (G_OBJECT (layer), key, provider, g_object_unref);
+    }
+  return provider;
+}
+
 static void
-time_out_lock_screen_apply_image_css (GtkWidget   *window,
-                                      const gchar *css)
+time_out_lock_screen_layer_set_css (GtkWidget   *layer,
+                                    const gchar *image_css)
 {
   GtkCssProvider *provider;
   GError         *error = NULL;
+  gchar          *css;
 
-  provider = gtk_css_provider_new ();
+  if (layer == NULL)
+    return;
+
+  provider = time_out_lock_screen_layer_provider (layer, "cg-image-provider");
+  if (image_css != NULL && *image_css != '\0')
+    css = g_strdup_printf ("box { %s }", image_css);
+  else
+    css = g_strdup ("box { background-image: none; }");
   gtk_css_provider_load_from_data (provider, css, -1, &error);
   if (error != NULL)
     {
       g_warning ("Failed to apply break image style: %s", error->message);
       g_clear_error (&error);
-      g_object_unref (provider);
+    }
+  g_free (css);
+}
+
+/* Paint the committed image on every screen's base layer. */
+static void
+time_out_lock_screen_update_base_layers (TimeOutLockScreen *lock_screen,
+                                         const gchar       *image_css)
+{
+  guint i;
+
+  time_out_lock_screen_layer_set_css (lock_screen->image_base_layer, image_css);
+
+  if (lock_screen->image_windows == NULL)
+    return;
+  for (i = 0; i < lock_screen->image_windows->len; i++)
+    {
+      GtkWidget *win = g_ptr_array_index (lock_screen->image_windows, i);
+      GtkWidget *base = g_object_get_data (G_OBJECT (win), "cg-base-layer");
+      time_out_lock_screen_layer_set_css (base, image_css);
+    }
+}
+
+/* Give every fade layer the incoming picture once. Called when a cross-fade
+ * starts; the animation below then only changes opacity, which is cheap. */
+static void
+time_out_lock_screen_fade_layer_set_image (GtkWidget   *layer,
+                                           const gchar *image_css)
+{
+  if (layer == NULL)
+    return;
+  time_out_lock_screen_layer_set_css (layer, image_css);
+}
+
+static void
+time_out_lock_screen_fade_layer_set_opacity (GtkWidget *layer,
+                                             gdouble    opacity)
+{
+  GtkCssProvider *provider;
+  gchar          *css;
+
+  if (layer == NULL)
+    return;
+
+  provider = time_out_lock_screen_layer_provider (layer, "cg-opacity-provider");
+  css = g_strdup_printf ("box { opacity: %.3f; }", CLAMP (opacity, 0.0, 1.0));
+  gtk_css_provider_load_from_data (provider, css, -1, NULL);
+  g_free (css);
+}
+
+/* Set the fade layer picture on the main screen and every extra monitor. */
+static void
+time_out_lock_screen_update_fade_images (TimeOutLockScreen *lock_screen,
+                                         const gchar       *image_css)
+{
+  guint i;
+
+  time_out_lock_screen_fade_layer_set_image (lock_screen->image_fade_layer,
+                                             image_css);
+  if (lock_screen->image_windows == NULL)
+    return;
+  for (i = 0; i < lock_screen->image_windows->len; i++)
+    {
+      GtkWidget *win = g_ptr_array_index (lock_screen->image_windows, i);
+      GtkWidget *fade = g_object_get_data (G_OBJECT (win), "cg-fade-layer");
+      time_out_lock_screen_fade_layer_set_image (fade, image_css);
+    }
+}
+
+/* Set the fade opacity on the main screen and every extra monitor. */
+static void
+time_out_lock_screen_update_fade_opacity (TimeOutLockScreen *lock_screen,
+                                          gdouble            opacity)
+{
+  guint i;
+
+  time_out_lock_screen_fade_layer_set_opacity (lock_screen->image_fade_layer,
+                                               opacity);
+  if (lock_screen->image_windows == NULL)
+    return;
+  for (i = 0; i < lock_screen->image_windows->len; i++)
+    {
+      GtkWidget *win = g_ptr_array_index (lock_screen->image_windows, i);
+      GtkWidget *fade = g_object_get_data (G_OBJECT (win), "cg-fade-layer");
+      time_out_lock_screen_fade_layer_set_opacity (fade, opacity);
+    }
+}
+
+/* Stop a running cross-fade and drop its pending picture. The base layers
+ * keep whatever was already committed. */
+static void
+time_out_lock_screen_fade_cancel (TimeOutLockScreen *lock_screen)
+{
+  if (lock_screen->image_fade_source != 0)
+    {
+      g_source_remove (lock_screen->image_fade_source);
+      lock_screen->image_fade_source = 0;
+    }
+  lock_screen->image_fade_start_time = 0;
+  lock_screen->image_fade_duration_ms = 0;
+  lock_screen->image_fade_opacity = 0.0;
+
+  g_clear_pointer (&lock_screen->image_fade_target_css, g_free);
+
+  time_out_lock_screen_update_fade_images (lock_screen, NULL);
+  time_out_lock_screen_update_fade_opacity (lock_screen, 0.0);
+}
+
+/* Finish the cross-fade: the incoming picture becomes the committed one and
+ * the fade layer goes back to transparent. */
+static void
+time_out_lock_screen_fade_commit (TimeOutLockScreen *lock_screen)
+{
+  if (lock_screen->image_fade_source != 0)
+    {
+      g_source_remove (lock_screen->image_fade_source);
+      lock_screen->image_fade_source = 0;
+    }
+
+  if (lock_screen->image_fade_target_css != NULL)
+    {
+      g_free (lock_screen->image_css);
+      lock_screen->image_css = lock_screen->image_fade_target_css;
+      lock_screen->image_fade_target_css = NULL;
+    }
+
+  lock_screen->image_fade_start_time = 0;
+  lock_screen->image_fade_duration_ms = 0;
+  lock_screen->image_fade_opacity = 0.0;
+
+  time_out_lock_screen_update_base_layers (lock_screen, lock_screen->image_css);
+  time_out_lock_screen_update_fade_images (lock_screen, NULL);
+  time_out_lock_screen_update_fade_opacity (lock_screen, 0.0);
+}
+
+static gboolean
+time_out_lock_screen_fade_step (gpointer user_data)
+{
+  TimeOutLockScreen *lock_screen = TIME_OUT_LOCK_SCREEN (user_data);
+  gint64             elapsed_ms;
+  gdouble            opacity;
+
+  if (lock_screen->image_fade_source == 0)
+    return G_SOURCE_REMOVE;
+
+  /* Measure real elapsed time rather than counting ticks: the loop can be
+   * delayed by other work and the fade should still take the configured
+   * duration. */
+  elapsed_ms = (g_get_monotonic_time () - lock_screen->image_fade_start_time) / 1000;
+  opacity = (gdouble) elapsed_ms /
+            (gdouble) MAX (lock_screen->image_fade_duration_ms, 1);
+
+  if (opacity >= 1.0)
+    {
+      lock_screen->image_fade_source = 0; /* the source returns REMOVE */
+      time_out_lock_screen_fade_commit (lock_screen);
+      return G_SOURCE_REMOVE;
+    }
+
+  lock_screen->image_fade_opacity = opacity;
+  time_out_lock_screen_update_fade_opacity (lock_screen, opacity);
+  return G_SOURCE_CONTINUE;
+}
+
+/* Start cross-fading from the committed picture to `image_css` over
+ * `duration_ms`. A fade already in progress is committed first, so a
+ * duration longer than the rotation interval can never stack fades. */
+static void
+time_out_lock_screen_fade_start (TimeOutLockScreen *lock_screen,
+                                 const gchar       *image_css,
+                                 gint               duration_ms)
+{
+  if (lock_screen->image_fade_source != 0)
+    time_out_lock_screen_fade_commit (lock_screen);
+
+  if (duration_ms <= 0 || lock_screen->image_css == NULL)
+    {
+      /* Nothing to fade from (first picture) or fading disabled: swap at once */
+      g_free (lock_screen->image_css);
+      lock_screen->image_css = g_strdup (image_css);
+      time_out_lock_screen_update_base_layers (lock_screen,
+                                               lock_screen->image_css);
+      time_out_lock_screen_update_fade_images (lock_screen, NULL);
+      time_out_lock_screen_update_fade_opacity (lock_screen, 0.0);
       return;
     }
 
-  gtk_style_context_add_provider (gtk_widget_get_style_context (window),
-                                  GTK_STYLE_PROVIDER (provider),
-                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-  /* Keep a reference on the window so the provider lives as long as it does */
-  g_object_set_data_full (G_OBJECT (window), "break-image-css",
-                          provider, g_object_unref);
+  lock_screen->image_fade_target_css = g_strdup (image_css);
+  lock_screen->image_fade_start_time = g_get_monotonic_time ();
+  lock_screen->image_fade_duration_ms = duration_ms;
+  lock_screen->image_fade_opacity = 0.0;
+
+  /* Prime the fade layer with the incoming picture at opacity 0 so the first
+   * animation step only has to raise the opacity. */
+  time_out_lock_screen_update_fade_images (lock_screen,
+                                           lock_screen->image_fade_target_css);
+  time_out_lock_screen_update_fade_opacity (lock_screen, 0.0);
+
+  lock_screen->image_fade_source =
+      g_timeout_add (30, time_out_lock_screen_fade_step, lock_screen);
 }
 
 
@@ -1717,11 +2031,13 @@ time_out_lock_screen_set_image_content_style (TimeOutLockScreen *lock_screen,
 
 void
 time_out_lock_screen_set_background_image (TimeOutLockScreen *lock_screen,
-                                           const gchar       *path)
+                                           const gchar       *path,
+                                           gint               fade_ms)
 {
   GError     *error = NULL;
   GdkPixbuf  *pixbuf;
   gchar      *uri;
+  gchar      *css;
 
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
   g_return_if_fail (path != NULL);
@@ -1748,21 +2064,30 @@ time_out_lock_screen_set_background_image (TimeOutLockScreen *lock_screen,
       return;
     }
 
-  /* Store just the CSS declarations so they can be wrapped in the right
-   * selector for each target: "window" for the main break window and "box"
-   * for the full-screen child boxes on the other monitors. Every monitor
-   * gets its own window so each screen shows a complete copy of the image. */
-  g_free (lock_screen->image_css);
-  lock_screen->image_css = g_strdup_printf (
+  /* Store just the CSS declarations; the layer helpers wrap them in the
+   * "box { ... }" selector. Every monitor gets its own window so each screen
+   * shows a complete copy of the image. */
+  css = g_strdup_printf (
       "background-image: url(\"%s\"); "
       "background-size: cover; background-position: center;",
       uri);
+  g_free (uri);
 
-  {
-    gchar *css = g_strdup_printf ("window { %s }", lock_screen->image_css);
-    time_out_lock_screen_apply_image_css (lock_screen->window, css);
-    g_free (css);
-  }
+  if (fade_ms > 0 && lock_screen->image_css != NULL)
+    {
+      /* Cross-fade from whatever is currently on screen to the new picture */
+      time_out_lock_screen_fade_start (lock_screen, css, fade_ms);
+    }
+  else
+    {
+      /* First picture of a break, or fading disabled: commit immediately */
+      time_out_lock_screen_fade_cancel (lock_screen);
+      g_free (lock_screen->image_css);
+      lock_screen->image_css = g_strdup (css);
+      time_out_lock_screen_update_base_layers (lock_screen,
+                                               lock_screen->image_css);
+    }
+  g_free (css);
 
   /* Hide the default icon so the user's image shows through */
   gtk_widget_hide (lock_screen->image);
@@ -1770,28 +2095,19 @@ time_out_lock_screen_set_background_image (TimeOutLockScreen *lock_screen,
 
   /* Make the countdown/buttons panel readable over any (even dark) image */
   time_out_lock_screen_set_image_content_style (lock_screen, TRUE);
-
-  g_free (uri);
 }
 
 
 void
 time_out_lock_screen_clear_background (TimeOutLockScreen *lock_screen)
 {
-  GtkStyleContext *context;
-  GtkCssProvider  *provider;
-
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
 
-  /* Remove the image style from the main window */
-  context = gtk_widget_get_style_context (lock_screen->window);
-  provider = GTK_CSS_PROVIDER (g_object_get_data (G_OBJECT (lock_screen->window),
-                                                  "break-image-css"));
-  if (provider != NULL)
-    gtk_style_context_remove_provider (context, GTK_STYLE_PROVIDER (provider));
-  g_object_set_data (G_OBJECT (lock_screen->window), "break-image-css", NULL);
+  /* Drop any in-flight cross-fade and its incoming picture */
+  time_out_lock_screen_fade_cancel (lock_screen);
 
-  /* Destroy the extra per-monitor image windows */
+  /* Clear the base layers, then destroy the extra per-monitor image windows */
+  time_out_lock_screen_update_base_layers (lock_screen, NULL);
   if (lock_screen->image_windows != NULL)
     g_ptr_array_set_size (lock_screen->image_windows, 0);
 

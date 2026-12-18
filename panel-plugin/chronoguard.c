@@ -95,6 +95,8 @@
 #define CORNER_PROBE_W                     360
 #define CORNER_PROBE_H                     220
 #define DEFAULT_IMAGE_ROTATE_SECONDS       5     /* seconds between image switches, 0 = off */
+#define DEFAULT_IMAGE_FADE_MS            500     /* cross-fade between rotating images, 0 = off */
+#define IMAGE_FADE_MS_MAX              10000     /* upper bound for the fade-duration spin */
 #define DEFAULT_PERSIST_STATE              FALSE /* persist countdown state across restarts */
 #define DEFAULT_ALLOW_CANCEL               TRUE  /* allow cancelling the current break */
 #define DEFAULT_CANCEL_WINDOW_SECONDS      10   /* cancel window at break start */
@@ -211,6 +213,7 @@ struct _TimeOutPlugin
   gchar             *break_image_dir;         /* directory scanned for break images */
   gchar             *break_image_list;        /* newline-separated extra image paths */
   gint               image_rotate_seconds;    /* seconds between image switches, 0 = off */
+  gint               image_fade_ms;           /* cross-fade duration between images, 0 = off */
   guint              image_rotate_source;     /* GSource id while a break rotates images */
   GPtrArray         *image_rotation;          /* gchar* paths, built at break start */
   guint              image_rotation_index;    /* index of the image currently shown */
@@ -390,6 +393,8 @@ static void           time_out_refresh_preview                    (TimeOutPlugin
 static void           time_out_preview_ended                      (TimeOutLockScreen *lock_screen,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_image_rotate_changed               (GtkSpinButton     *spin,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_image_fade_changed                 (GtkSpinButton     *spin,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_skip_disable_changed               (GtkSpinButton     *spin_button,
                                                                    TimeOutPlugin     *time_out);
@@ -895,6 +900,7 @@ time_out_new (ChronoGuardHost plugin)
   time_out->break_image_dir = NULL;
   time_out->break_image_list = NULL;
   time_out->image_rotate_seconds = DEFAULT_IMAGE_ROTATE_SECONDS;
+  time_out->image_fade_ms = DEFAULT_IMAGE_FADE_MS;
   time_out->image_rotate_source = 0;
   time_out->image_rotation = NULL;
   time_out->image_rotation_index = 0;
@@ -3118,19 +3124,34 @@ time_out_configure (ChronoGuardHost plugin,
   chronoguard_host_set_data (plugin, "break-image-rotate-spin", spin);
   gtk_widget_set_sensitive (spin, time_out->break_action == BREAK_ACTION_IMAGE);
 
-  /* Rows 5 and 6 are free: the image widgets occupy 1-4 and the command block
-   * starts at 7. The video widgets used to be packed into row 2, which the
-   * image folder already owned, so GTK drew "Image folder" and "Video file"
-   * on top of each other. */
+  label = gtk_label_new (_("Image cross-fade (milliseconds, 0 = off):"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_widget_set_tooltip_text (label,
+      _("How long the transition between two images takes when they rotate. "
+        "0 swaps the picture instantly."));
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 5, 1, 1);
+  gtk_widget_show (label);
+  spin = gtk_spin_button_new_with_range (0, IMAGE_FADE_MS_MAX, 50);
+  gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->image_fade_ms);
+  g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_image_fade_changed), time_out);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 5, 1, 1);
+  gtk_widget_show (spin);
+  chronoguard_host_set_data (plugin, "break-image-fade-spin", spin);
+  gtk_widget_set_sensitive (spin, time_out->break_action == BREAK_ACTION_IMAGE);
+
+  /* Video and command rows follow the image block (which now occupies rows
+   * 1-5). The video widgets used to be packed into row 2, which the image
+   * folder already owned, so GTK drew "Image folder" and "Video file" on top
+   * of each other. */
   label = gtk_label_new (_("Video file:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 5, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 6, 1, 1);
   gtk_widget_show (label);
   filebutton = gtk_file_chooser_button_new (_("Select break video"), GTK_FILE_CHOOSER_ACTION_OPEN);
   if (time_out->break_video_path != NULL)
     gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (filebutton), time_out->break_video_path);
   g_signal_connect (filebutton, "file-set", G_CALLBACK (time_out_video_file_set), time_out);
-  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 5, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), filebutton, 1, 6, 1, 1);
   gtk_widget_set_hexpand (filebutton, TRUE);
   gtk_widget_show (filebutton);
   chronoguard_host_set_data (plugin, "break-video-filebutton", filebutton);
@@ -3139,7 +3160,7 @@ time_out_configure (ChronoGuardHost plugin,
   label = gtk_label_new (_("If the video ends before the break, it will loop until the break is over."));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_widget_set_sensitive (label, FALSE);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 6, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 7, 2, 1);
   gtk_widget_show (label);
   chronoguard_host_set_data (plugin, "break-video-hint", label);
 
@@ -3154,13 +3175,13 @@ time_out_configure (ChronoGuardHost plugin,
                                 time_out->break_command_enabled);
   g_signal_connect (checkbutton, "toggled",
                     G_CALLBACK (time_out_break_command_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 7, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 8, 2, 1);
   gtk_widget_show (checkbutton);
   chronoguard_host_set_data (plugin, "break-command-check", checkbutton);
 
   label = gtk_label_new (_("Command:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 8, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 9, 1, 1);
   gtk_widget_show (label);
   chronoguard_host_set_data (plugin, "break-command-label", label);
 
@@ -3175,7 +3196,7 @@ time_out_configure (ChronoGuardHost plugin,
     gtk_entry_set_text (GTK_ENTRY (entry), time_out->break_command);
   g_signal_connect (entry, "changed",
                     G_CALLBACK (time_out_break_command_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), entry, 1, 8, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), entry, 1, 9, 1, 1);
   gtk_widget_set_hexpand (entry, TRUE);
   gtk_widget_show (entry);
   chronoguard_host_set_data (plugin, "break-command-entry", entry);
@@ -3183,22 +3204,22 @@ time_out_configure (ChronoGuardHost plugin,
   /* The command row is only meaningful once the switch is on. */
   time_out_break_command_update_sensitivity (time_out);
 
-  /* Fade-in keeps its own rows below the command block (9 and 10) so that the
-   * two groups never share a grid row. */
+  /* Fade-in keeps its own rows below the command block (10 and 11) so that
+   * the two groups never share a grid row. */
   checkbutton = gtk_check_button_new_with_label (_("Fade in when breaks start"));
   gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton), time_out->fade_in);
   g_signal_connect (checkbutton, "toggled", G_CALLBACK (time_out_fade_in_toggled), time_out);
-  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 9, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 10, 2, 1);
   gtk_widget_show (checkbutton);
 
   label = gtk_label_new (_("Fade in duration (milliseconds):"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 10, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 11, 1, 1);
   gtk_widget_show (label);
   spin = gtk_spin_button_new_with_range (100, 10000, 100);
   gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), time_out->fade_in_duration_ms);
   g_signal_connect (spin, "value-changed", G_CALLBACK (time_out_fade_duration_changed), time_out);
-  gtk_grid_attach (GTK_GRID (grid), spin, 1, 10, 1, 1);
+  gtk_grid_attach (GTK_GRID (grid), spin, 1, 11, 1, 1);
   gtk_widget_show (spin);
 
   /* ============================================================
@@ -3807,6 +3828,7 @@ time_out_break_action_changed (GtkComboBox *combo,
       "break-image-list-scroll",
       "break-image-list-add",
       "break-image-rotate-spin",
+      "break-image-fade-spin",
       NULL
     };
     gint i;
@@ -4022,6 +4044,19 @@ time_out_image_rotate_changed (GtkSpinButton *spin,
   g_return_if_fail (time_out != NULL);
 
   time_out->image_rotate_seconds = gtk_spin_button_get_value_as_int (spin);
+  time_out_save_settings (time_out);
+}
+
+
+static void
+time_out_image_fade_changed (GtkSpinButton *spin,
+                             TimeOutPlugin *time_out)
+{
+  g_return_if_fail (GTK_IS_SPIN_BUTTON (spin));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->image_fade_ms = CLAMP (gtk_spin_button_get_value_as_int (spin),
+                                   0, IMAGE_FADE_MS_MAX);
   time_out_save_settings (time_out);
 }
 
@@ -4627,6 +4662,7 @@ time_out_load_settings (TimeOutPlugin *time_out)
   gchar   *break_image_dir = NULL;
   gchar   *break_image_list = NULL;
   gint     image_rotate_seconds = DEFAULT_IMAGE_ROTATE_SECONDS;
+  gint     image_fade_ms = DEFAULT_IMAGE_FADE_MS;
   gboolean hide_break_countdown = DEFAULT_HIDE_BREAK_COUNTDOWN;
   gchar   *message_font = NULL;
   gint     break_window_x = DEFAULT_BREAK_WINDOW_X;
@@ -4702,6 +4738,8 @@ time_out_load_settings (TimeOutPlugin *time_out)
           break_image_dir = g_strdup (xfce_rc_read_entry (rc, "break-image-dir", ""));
           break_image_list = g_strdup (xfce_rc_read_entry (rc, "break-image-list", ""));
           image_rotate_seconds = xfce_rc_read_int_entry (rc, "chronoguard-image-rotate-seconds", image_rotate_seconds);
+          image_fade_ms = CLAMP (xfce_rc_read_int_entry (rc, "chronoguard-image-fade-ms", image_fade_ms),
+                                 0, IMAGE_FADE_MS_MAX);
           hide_break_countdown = xfce_rc_read_bool_entry (rc, "chronoguard-hide-break-countdown", hide_break_countdown);
           message_font = g_strdup (xfce_rc_read_entry (rc, "chronoguard-message-font", ""));
           /* The position has changed meaning twice, so there are three
@@ -4883,6 +4921,7 @@ time_out_load_settings (TimeOutPlugin *time_out)
                                  ? break_image_list
                                  : NULL;
   time_out->image_rotate_seconds = image_rotate_seconds;
+  time_out->image_fade_ms = image_fade_ms;
   g_free (time_out->break_video_path);
   time_out->break_video_path = (break_video_path != NULL && *break_video_path != '\0')
                                  ? break_video_path
@@ -5046,6 +5085,7 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_entry (rc, "break-image-list",
                                time_out->break_image_list != NULL ? time_out->break_image_list : "");
           xfce_rc_write_int_entry (rc, "chronoguard-image-rotate-seconds", time_out->image_rotate_seconds);
+          xfce_rc_write_int_entry (rc, "chronoguard-image-fade-ms", time_out->image_fade_ms);
           xfce_rc_write_entry (rc, "break-video-path",
                                time_out->break_video_path != NULL ? time_out->break_video_path : "");
           xfce_rc_write_bool_entry (rc, "chronoguard-break-command-enabled", time_out->break_command_enabled);
@@ -6177,7 +6217,8 @@ time_out_image_rotate_tick (gpointer user_data)
   time_out_lock_screen_set_background_image (
       time_out->lock_screen,
       (const gchar *) g_ptr_array_index (time_out->image_rotation,
-                                         time_out->image_rotation_index));
+                                         time_out->image_rotation_index),
+      time_out->image_fade_ms);
 
   return G_SOURCE_CONTINUE;
 }
@@ -6206,12 +6247,16 @@ time_out_start_image_rotation (TimeOutPlugin *time_out)
       return;
     }
 
-  CG_DEBUG ("break images: %u file(s), switching every %d s",
-       time_out->image_rotation->len, time_out->image_rotate_seconds);
+  CG_DEBUG ("break images: %u file(s), switching every %d s, fade %d ms",
+       time_out->image_rotation->len, time_out->image_rotate_seconds,
+       time_out->image_fade_ms);
 
+  /* The first image shows immediately; the cross-fade only applies when the
+   * rotation switches to the next picture. */
   time_out_lock_screen_set_background_image (
       time_out->lock_screen,
-      (const gchar *) g_ptr_array_index (time_out->image_rotation, 0));
+      (const gchar *) g_ptr_array_index (time_out->image_rotation, 0),
+      0);
 
   if (time_out->image_rotation->len > 1 && time_out->image_rotate_seconds > 0)
     {

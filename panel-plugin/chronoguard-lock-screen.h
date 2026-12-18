@@ -103,8 +103,13 @@ void               time_out_lock_screen_set_opacity         (TimeOutLockScreen *
                                                              gdouble            opacity);
 void               time_out_lock_screen_set_buttons_enabled  (TimeOutLockScreen *lock_screen,
                                                              gboolean           enabled);
+/* Show `path` as the full-screen break background. `fade_ms` cross-fades from
+ * the image currently on screen when it is positive; 0 swaps immediately (used
+ * for the first image of a break and for previews). Every monitor switches at
+ * the same time. */
 void               time_out_lock_screen_set_background_image (TimeOutLockScreen *lock_screen,
-                                                             const gchar       *path);
+                                                             const gchar       *path,
+                                                             gint               fade_ms);
 void               time_out_lock_screen_clear_background    (TimeOutLockScreen *lock_screen);
 void               time_out_lock_screen_grab                (TimeOutLockScreen *lock_screen);
 void               time_out_lock_screen_ungrab              (TimeOutLockScreen *lock_screen);
