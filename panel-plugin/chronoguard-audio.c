@@ -846,6 +846,7 @@ audio_ensure_started (void)
   if (!g_atomic_int_compare_and_exchange (&audio_started, 0, 1))
     return;
 
+  g_atomic_int_set (&audio_quit, 0);
   audio_thread = g_thread_new ("chronoguard-audio", audio_worker, NULL);
 }
 
@@ -865,12 +866,22 @@ chronoguard_audio_is_playing (void)
 void
 chronoguard_audio_shutdown (void)
 {
-  /* The worker owns the connection and runs for the lifetime of the
-   * process; flagging it is enough because the panel unloads the plugin
-   * only when it is shutting down. Joining would block up to one poll
-   * interval for no benefit. */
+  /* Wait for the worker to leave its main loop before returning: the panel
+   * unloads (dlclose) the module right after "free-data", and a worker that
+   * still runs plugin code after that would jump into unmapped memory.
+   * Every wait in the worker is interruptible in ~100 ms steps, so joining
+   * is quick. */
   g_atomic_int_set (&audio_quit, 1);
   g_atomic_int_set (&audio_playing, 0);
+
+  if (audio_thread != NULL)
+    {
+      g_thread_join (audio_thread);
+      audio_thread = NULL;
+    }
+
+  g_atomic_int_set (&audio_started, 0);
+  g_atomic_int_set (&audio_quit, 0);
 }
 
 #else /* !HAVE_LIBPULSE */
