@@ -11,12 +11,16 @@
  * logic so that a browser playing a video or an online meeting counts as
  * busy while the same browser showing a static page does not.
  *
- * The check talks to PulseAudio (or pipewire-pulse) and counts sink
- * inputs whose state is RUNNING. Flows that are merely open but paused or
- * idle are ignored, so a muted/paused tab does not hold the countdown.
- * When libpulse is not available at build time, or no sound server is
- * reachable, the check reports "not playing" and the countdown keeps
- * running exactly as before.
+ * "Playing" means audible output, not a playback stream that merely exists:
+ * a browser keeps silent streams open for muted tabs, autoplaying videos and
+ * WebAudio pages, which must not hold the break countdown at "Paused (busy
+ * screen)". Paused/corked streams, muted streams and streams at zero volume
+ * are ignored, and the remaining streams are judged by measuring the signal
+ * on the output device's monitor source (a 20 Hz peak-detect recording
+ * stream); audio counts as playing only while a non-silent sample was seen
+ * in the last few seconds. When libpulse is not available at build time, or
+ * no sound server is reachable, the check reports "not playing" and the
+ * countdown keeps running exactly as before.
  */
 
 #ifndef __CHRONOGUARD_AUDIO_H__
@@ -26,9 +30,10 @@
 
 G_BEGIN_DECLS
 
-/* TRUE when at least one playback stream is currently running. The result
- * is cached for a short while, so calling this from the one-second tick is
- * cheap even if several call sites ask in the same second. */
+/* TRUE when something audible is currently being played. The result is
+ * cached by a background worker that polls once a second, so calling this
+ * from the one-second tick is cheap even if several call sites ask in the
+ * same second. */
 gboolean chronoguard_audio_is_playing (void);
 
 /* TRUE when the build actually includes a working backend. Lets the
