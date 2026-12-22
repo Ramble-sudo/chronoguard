@@ -1581,17 +1581,44 @@ time_out_wrap_tab (GtkWidget *page)
   return sw;
 }
 
-/* Rebuild the per-group text list. Kept separate because three different
- * actions (selecting a group, adding a text, importing a file) all end by
- * needing the same list refreshed. */
+/* Columns of the group editor's message list: a 1-based index followed by the
+ * message text itself. Keeping the index first makes the list easy to scan and
+ * refer to, while the text column holds the actual message used by remove. */
+enum
+{
+  MESSAGE_COL_NUMBER,
+  MESSAGE_COL_TEXT,
+  MESSAGE_N_COLUMNS
+};
+
+static void
+time_out_message_number_cell_data (GtkTreeViewColumn *column,
+                                   GtkCellRenderer   *renderer,
+                                   GtkTreeModel      *model,
+                                   GtkTreeIter       *iter,
+                                   gpointer           user_data)
+{
+  guint  number;
+  gchar *text;
+
+  gtk_tree_model_get (model, iter, MESSAGE_COL_NUMBER, &number, -1);
+  text = g_strdup_printf ("%u", number);
+  g_object_set (renderer, "text", text, NULL);
+  g_free (text);
+}
+
+/* Rebuild the per-group text list and its total count. Kept separate because
+ * several actions (selecting a group, adding a text, importing a file) all end
+ * by needing the same list refreshed. */
 static void
 time_out_message_group_list_refresh (TimeOutPlugin *time_out)
 {
   GtkWidget       *view;
   GtkListStore    *store;
+  GtkWidget       *count_label;
   GtkTreeIter      iter;
   GtkTreeSelection *sel;
-  ChronoGuardMessageGroup *group;
+  ChronoGuardMessageGroup *group = NULL;
   gint             active;
   guint            i;
 
@@ -1604,17 +1631,34 @@ time_out_message_group_list_refresh (TimeOutPlugin *time_out)
 
   active = GPOINTER_TO_INT (
       g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));
-  if (time_out->message_groups == NULL || active < 0 ||
-      (guint) active >= time_out->message_groups->len)
-    return;
+  if (time_out->message_groups != NULL && active >= 0 &&
+      (guint) active < time_out->message_groups->len)
+    group = &g_array_index (time_out->message_groups,
+                            ChronoGuardMessageGroup, active);
 
-  group = &g_array_index (time_out->message_groups,
-                          ChronoGuardMessageGroup, active);
+  /* Show how many messages the current group has, even when no group is
+   * selected (0). */
+  count_label = g_object_get_data (G_OBJECT (time_out->host),
+                                   "message-count-label");
+  if (count_label != NULL)
+    {
+      gchar *count_text = g_strdup_printf (
+          _("Total: %u"),
+          (group != NULL && group->texts != NULL) ? group->texts->len : 0);
+
+      gtk_label_set_text (GTK_LABEL (count_label), count_text);
+      g_free (count_text);
+    }
+
+  if (group == NULL || group->texts == NULL)
+    return;
 
   for (i = 0; i < group->texts->len; i++)
     {
       gtk_list_store_append (store, &iter);
-      gtk_list_store_set (store, &iter, 0,
+      gtk_list_store_set (store, &iter,
+                          MESSAGE_COL_NUMBER, (guint) (i + 1),
+                          MESSAGE_COL_TEXT,
                           (const gchar *) g_ptr_array_index (group->texts, i),
                           -1);
     }
@@ -1809,6 +1853,7 @@ time_out_message_editor_destroy (GtkWidget     *widget,
 {
   g_object_set_data (G_OBJECT (time_out->host), "message-editor-dialog", NULL);
   g_object_set_data (G_OBJECT (time_out->host), "message-group-name-entry", NULL);
+  g_object_set_data (G_OBJECT (time_out->host), "message-count-label", NULL);
   g_object_set_data (G_OBJECT (time_out->host), "message-text-view", NULL);
   g_object_set_data (G_OBJECT (time_out->host), "message-text-entry", NULL);
 }
@@ -1832,6 +1877,7 @@ time_out_message_edit_group (GtkButton     *widget,
   GtkWidget        *content;
   GtkWidget        *grid;
   GtkWidget        *label;
+  GtkWidget        *count_label;
   GtkWidget        *entry;
   GtkWidget        *view;
   GtkWidget        *scroll;
@@ -1897,20 +1943,43 @@ time_out_message_edit_group (GtkButton     *widget,
   g_object_set_data (G_OBJECT (time_out->host), "message-group-name-entry",
                      entry);
 
-  /* Messages already in the group */
+  /* Messages already in the group, with a live total on the right */
   label = gtk_label_new (_("Messages:"));
   gtk_label_set_xalign (GTK_LABEL (label), 0);
   gtk_widget_set_valign (label, GTK_ALIGN_START);
-  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, 1, 1, 1);
 
-  store = gtk_list_store_new (1, G_TYPE_STRING);
+  count_label = gtk_label_new ("");
+  gtk_label_set_xalign (GTK_LABEL (count_label), 1);
+  gtk_widget_set_valign (count_label, GTK_ALIGN_START);
+  gtk_grid_attach (GTK_GRID (grid), count_label, 1, 1, 1, 1);
+  g_object_set_data (G_OBJECT (time_out->host), "message-count-label",
+                     count_label);
+
+  store = gtk_list_store_new (MESSAGE_N_COLUMNS, G_TYPE_UINT, G_TYPE_STRING);
   view = gtk_tree_view_new_with_model (GTK_TREE_MODEL (store));
   g_object_unref (store);
+
+  /* 1-based number column, right-aligned so 1..9 and 10..99 line up. */
+  renderer = gtk_cell_renderer_text_new ();
+  g_object_set (renderer, "xalign", 1.0, "xpad", 6, NULL);
+  column = gtk_tree_view_column_new ();
+  gtk_tree_view_column_pack_start (column, renderer, FALSE);
+  gtk_tree_view_column_set_cell_data_func (column, renderer,
+                                           time_out_message_number_cell_data,
+                                           NULL, NULL);
+  gtk_tree_view_column_set_sizing (column, GTK_TREE_VIEW_COLUMN_FIXED);
+  gtk_tree_view_column_set_fixed_width (column, 46);
+  gtk_tree_view_column_set_min_width (column, 46);
+  gtk_tree_view_append_column (GTK_TREE_VIEW (view), column);
+
   renderer = gtk_cell_renderer_text_new ();
   g_object_set (renderer, "wrap-mode", PANGO_WRAP_WORD_CHAR,
-                "wrap-width", 460, NULL);
+                "wrap-width", 440, NULL);
   column = gtk_tree_view_column_new_with_attributes (_("Text"), renderer,
-                                                     "text", 0, NULL);
+                                                     "text", MESSAGE_COL_TEXT,
+                                                     NULL);
+  gtk_tree_view_column_set_expand (column, TRUE);
   gtk_tree_view_append_column (GTK_TREE_VIEW (view), column);
   gtk_tree_view_set_headers_visible (GTK_TREE_VIEW (view), FALSE);
 
@@ -2134,7 +2203,7 @@ time_out_message_remove_text (GtkButton     *button,
   if (!gtk_tree_selection_get_selected (sel, &model, &iter))
     return;
 
-  gtk_tree_model_get (model, &iter, 0, &text, -1);
+  gtk_tree_model_get (model, &iter, MESSAGE_COL_TEXT, &text, -1);
 
   active = GPOINTER_TO_INT (
       g_object_get_data (G_OBJECT (time_out->host), "message-active-group"));

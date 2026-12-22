@@ -77,11 +77,15 @@ msgid "Group name:"
 msgstr "组名："
 
 #. Messages already in the group
-#: panel-plugin/chronoguard.c:1696
+#: panel-plugin/chronoguard.c:1947
 msgid "Messages:"
 msgstr "提示内容："
 
-#: panel-plugin/chronoguard.c:1707
+#: panel-plugin/chronoguard.c:1646
+msgid "Total: %u"
+msgstr "共 %u 条"
+
+#: panel-plugin/chronoguard.c:1979
 msgid "Text"
 msgstr "文本"
 
