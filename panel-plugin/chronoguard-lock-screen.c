@@ -258,6 +258,12 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   GtkCssProvider  *provider;
 
   lock_screen->display_seconds = TRUE;
+  /* -1 means "no countdown has been set yet". It must not start at 0:
+   * apply_language() refreshes the countdown whenever remaining_seconds >= 0,
+   * so a zero initial value makes a language change (e.g. loading the saved
+   * break-window language at startup) render "The break is over." in a window
+   * that has not even shown a break yet. */
+  lock_screen->remaining_seconds = -1;
   lock_screen->allow_postpone = TRUE;
   lock_screen->show_resume = FALSE;
   lock_screen->display_hours = FALSE;
@@ -1237,10 +1243,17 @@ time_out_lock_screen_show (TimeOutLockScreen *lock_screen, gint max_sec)
   /* Push out changes */
   gdk_display_flush (display);
 
+  lock_screen->max_seconds = max_sec;
+
+  /* Set the countdown to the real starting value before placing and showing
+   * the window, so both the measured size and the visible text use it.
+   * Otherwise the label still carries whatever text a previous break or a
+   * language change left behind - including "The break is over." - until the
+   * first countdown tick arrives. */
+  time_out_lock_screen_set_remaining (lock_screen, max_sec);
+
   /* Center on the active monitor, or span all screens in image mode */
   time_out_lock_screen_place_window (lock_screen);
-
-  lock_screen->max_seconds = max_sec;
 
   gtk_progress_bar_set_fraction (GTK_PROGRESS_BAR (lock_screen->progress), 1.0);
 
@@ -1455,8 +1468,12 @@ time_out_lock_screen_show_preview (TimeOutLockScreen *lock_screen,
   lock_screen->preview_fullscreen = fullscreen;
   lock_screen->max_seconds = max_sec;
 
-  /* Progress bar reflects the configured break length, so the size of the
-   * window is previewed together with everything else. */
+  /* Progress bar and countdown reflect the configured break length, so the
+   * size and text of the window are previewed together with everything else.
+   * A preview runs no countdown, so set_remaining() must be called explicitly
+   * here - otherwise the label would keep a stale "The break is over." from a
+   * previous break or from loading the break-window language. */
+  time_out_lock_screen_set_remaining (lock_screen, max_sec);
   gtk_progress_bar_set_fraction (GTK_PROGRESS_BAR (lock_screen->progress), 1.0);
 
   /* Place it with the configured position, then size it from the content.
