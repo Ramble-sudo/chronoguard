@@ -25,6 +25,15 @@
 #include "chronoguard-countdown.h"
 #include "chronoguard-fadeout.h"
 
+/* The small break window never covers more than this fraction of the monitor
+ * in either dimension, even with a long custom message or a large font. The
+ * message scrolls inside the remaining space so the button row stays visible. */
+#define TIME_OUT_MAX_SCREEN_PERCENT 45
+/* Reading-comfort width cap, kept from earlier releases; the screen-relative
+ * cap applies on top of it, so narrow monitors shrink the window further. */
+#define TIME_OUT_COMFORT_MAX_WIDTH  720
+#define TIME_OUT_BASE_MIN_WIDTH     360
+
 
 
 static void     time_out_lock_screen_finalize      (GObject                *object);
@@ -122,10 +131,12 @@ struct _TimeOutLockScreen
   GtkWidget      *image_base_layer; /* main-screen background image layer */
   GtkWidget      *image_fade_layer; /* main-screen incoming image layer */
   GtkWidget      *content_box;    /* inner box, used for CSS fade-in */
+  GtkWidget      *button_box;     /* button row, used to compute minimum width */
   GtkCssProvider *opacity_provider;
   GtkCssProvider *image_content_provider; /* opaque, readable panel over dark images */
   GtkWidget      *time_label;
   GtkWidget      *message_label;  /* random break message */
+  GtkWidget      *message_scroll; /* scrolled window wrapping message_label */
   gchar          *message_text;   /* stored so it can be re-applied after show */
   gint            message_index;  /* index into break_message_table, -1 = none */
   gchar          *message_font;   /* Pango font description, NULL = built-in style */
@@ -350,13 +361,37 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   gtk_box_pack_start (GTK_BOX (vbox), lock_screen->time_label, FALSE, FALSE, 12);
   gtk_widget_show (lock_screen->time_label);
 
-  /* Create an optional message label (random break message) */
-  lock_screen->message_label = gtk_label_new (NULL);
-  gtk_label_set_line_wrap (GTK_LABEL (lock_screen->message_label), TRUE);
-  gtk_label_set_justify (GTK_LABEL (lock_screen->message_label), GTK_JUSTIFY_CENTER);
-  gtk_widget_set_halign (lock_screen->message_label, GTK_ALIGN_CENTER);
-  time_out_lock_screen_apply_message_style (lock_screen);
-  gtk_box_pack_start (GTK_BOX (vbox), lock_screen->message_label, FALSE, FALSE, 6);
+  /* Create an optional message label (random break message) inside a
+   * scrolled window. Normally the scrolled window has zero minimum height and
+   * propagates the label's natural width/height, so the window grows to fit the
+   * text exactly as before. When the 45%-of-screen height cap bites, the label
+   * scrolls inside the remaining space instead of pushing the button row off
+   * the window. */
+  {
+    GtkWidget *message_scroll = gtk_scrolled_window_new (NULL, NULL);
+
+    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (message_scroll),
+                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (message_scroll), 0);
+    gtk_scrolled_window_set_propagate_natural_width (GTK_SCROLLED_WINDOW (message_scroll), TRUE);
+    gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (message_scroll), TRUE);
+    gtk_widget_set_no_show_all (message_scroll, TRUE);
+    gtk_box_pack_start (GTK_BOX (vbox), message_scroll, FALSE, FALSE, 6);
+
+    lock_screen->message_label = gtk_label_new (NULL);
+    gtk_label_set_line_wrap (GTK_LABEL (lock_screen->message_label), TRUE);
+    gtk_label_set_justify (GTK_LABEL (lock_screen->message_label), GTK_JUSTIFY_CENTER);
+    gtk_widget_set_halign (lock_screen->message_label, GTK_ALIGN_CENTER);
+    time_out_lock_screen_apply_message_style (lock_screen);
+    gtk_container_add (GTK_CONTAINER (message_scroll), lock_screen->message_label);
+    gtk_widget_show (lock_screen->message_label);
+    /* The scrolled window follows the label's visibility via a "show" binding
+     * set below, so hiding the message also hides its scroll container. */
+    lock_screen->message_scroll = message_scroll;
+    g_object_bind_property (lock_screen->message_label, "visible",
+                            message_scroll, "visible",
+                            G_BINDING_SYNC_CREATE);
+  }
 
   /* Create a progress bar to visually display the remaining tme */
   lock_screen->progress = gtk_progress_bar_new ();
@@ -388,6 +423,7 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   gtk_widget_set_halign (button_box, GTK_ALIGN_CENTER);
   gtk_widget_set_valign (button_box, GTK_ALIGN_END);
   gtk_widget_show (button_box);
+  lock_screen->button_box = button_box;
 
   /* Create postpone button (label set by apply_language) */
   lock_screen->postpone_button = gtk_button_new ();
@@ -661,18 +697,58 @@ time_out_lock_screen_content_position (TimeOutLockScreen   *lock_screen,
                   MAX (monitor->y, monitor->y + monitor->height - box_h));
 }
 
+/* Return the monitor whose geometry bounds the break window's size. Prefer the
+ * monitor the window is already on; before it is mapped, fall back to the
+ * primary monitor and then the first monitor. */
+static gboolean
+time_out_lock_screen_measure_monitor (TimeOutLockScreen *lock_screen,
+                                      GdkRectangle      *geometry_out)
+{
+  GdkDisplay *display;
+  GdkMonitor *monitor = NULL;
+
+  display = gdk_display_get_default ();
+  if (display == NULL)
+    return FALSE;
+
+  if (lock_screen->window != NULL &&
+      gtk_widget_get_window (lock_screen->window) != NULL)
+    monitor = gdk_display_get_monitor_at_window (
+        display, gtk_widget_get_window (lock_screen->window));
+
+  if (monitor == NULL)
+    monitor = gdk_display_get_primary_monitor (display);
+  if (monitor == NULL)
+    monitor = gdk_display_get_monitor (display, 0);
+  if (monitor == NULL)
+    return FALSE;
+
+  gdk_monitor_get_geometry (monitor, geometry_out);
+  return geometry_out->width > 0 && geometry_out->height > 0;
+}
+
 /* Choose the content size from the message, and pin it to the box.
  *
  * Split out of time_out_lock_screen_fit_height() because the full-screen image
  * layout needs the *size* of the panel without resizing the window: there the
- * window is the whole monitor and it is the panel that moves. */
+ * window is the whole monitor and it is the panel that moves.
+ *
+ * Both dimensions are capped at TIME_OUT_MAX_SCREEN_PERCENT of the monitor,
+ * even for a very long custom message or a huge font. Width never exceeds the
+ * smaller of the reading-comfort cap and the screen cap; the minimum width is
+ * derived from the visible button row so all buttons stay readable at the
+ * narrowest size. When the content would be taller than the screen cap, the
+ * message area is given a max_content_height and scrolls inside the remaining
+ * space, keeping the countdown, progress bar and button row on screen. */
 static void
 time_out_lock_screen_measure_content (TimeOutLockScreen *lock_screen,
                                       gint              *width_out,
                                       gint              *height_out)
 {
-  const gint     min_width = 360;
-  const gint     max_width = 720;
+  GdkRectangle   monitor;
+  gint           max_width;
+  gint           max_height;
+  gint           min_width;
   gint           width;
   gint           min_height;
   gint           natural_height;
@@ -680,6 +756,22 @@ time_out_lock_screen_measure_content (TimeOutLockScreen *lock_screen,
   GtkRequisition natural;
 
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  /* Screen-relative caps; keep the old fixed width cap when monitor geometry
+   * cannot be queried. */
+  if (time_out_lock_screen_measure_monitor (lock_screen, &monitor))
+    {
+      max_width = MIN (TIME_OUT_COMFORT_MAX_WIDTH,
+                       monitor.width * TIME_OUT_MAX_SCREEN_PERCENT / 100);
+      max_height = monitor.height * TIME_OUT_MAX_SCREEN_PERCENT / 100;
+    }
+  else
+    {
+      max_width = TIME_OUT_COMFORT_MAX_WIDTH;
+      max_height = G_MAXINT;
+    }
+  max_width = MAX (max_width, 1);
+  max_height = MAX (max_height, 1);
 
   /* Measure against a neutral layout.
    *
@@ -699,13 +791,35 @@ time_out_lock_screen_measure_content (TimeOutLockScreen *lock_screen,
 
   /* Drop the minimum width pinned by a previous call, otherwise it would keep
    * reporting the old width and a long message could never shrink back after
-   * the user switches to a short one. */
+   * the user switches to a short one. Also lift any message-height cap from a
+   * previous measurement before computing the natural width/height. */
   gtk_widget_set_size_request (lock_screen->content_box, -1, -1);
+  if (lock_screen->message_scroll != NULL)
+    gtk_scrolled_window_set_max_content_height (
+        GTK_SCROLLED_WINDOW (lock_screen->message_scroll), -1);
 
   gtk_widget_get_preferred_size (lock_screen->content_box, &minimum, &natural);
 
-  /* Prefer the natural width so a long message shows on fewer lines, but do
-   * not go below the original size or above the cap. */
+  /* Minimum width: at least the original 360px and the box's own minimum
+   * requisition (frame border/padding plus the button row's minimum width), and
+   * additionally wide enough for the buttons' natural widths so no label is
+   * squeezed at the narrowest size. The screen cap always wins. */
+  min_width = MAX (TIME_OUT_BASE_MIN_WIDTH, minimum.width);
+  if (lock_screen->button_box != NULL)
+    {
+      GtkRequisition button_minimum;
+      GtkRequisition button_natural;
+
+      gtk_widget_get_preferred_size (lock_screen->button_box,
+                                     &button_minimum, &button_natural);
+      min_width = MAX (min_width,
+                       minimum.width + MAX (0, button_natural.width -
+                                               button_minimum.width));
+    }
+  min_width = MIN (min_width, max_width);
+
+  /* Prefer the natural width so a long message shows on fewer lines, but stay
+   * within [min_width, max_width]. */
   width = CLAMP (natural.width, min_width, max_width);
 
   /* Pin the box's minimum width to the width we chose.
@@ -726,9 +840,42 @@ time_out_lock_screen_measure_content (TimeOutLockScreen *lock_screen,
   gtk_widget_get_preferred_height_for_width (lock_screen->content_box, width,
                                              &min_height, &natural_height);
 
-  /* gtk_window_resize() asserts on a non-positive height, so never report 0. */
+  /* If the content is taller than the screen cap, let the message scroll in
+   * the space that remains after the fixed parts (countdown, progress bar,
+   * button row and frame) so those never get pushed off the window. */
+  if (lock_screen->message_scroll != NULL &&
+      gtk_widget_get_visible (lock_screen->message_scroll) &&
+      MAX (natural_height, min_height) > max_height)
+    {
+      gint fixed_min_height;
+      gint fixed_height;
+      gint message_budget;
+
+      /* Cap the message to 1px and measure: the difference is everything the
+       * layout needs apart from the message, including box spacing. */
+      gtk_scrolled_window_set_max_content_height (
+          GTK_SCROLLED_WINDOW (lock_screen->message_scroll), 1);
+      gtk_widget_get_preferred_height_for_width (lock_screen->content_box,
+                                                 width, &fixed_min_height,
+                                                 &fixed_height);
+      fixed_height = MAX (fixed_height - 1, 0);
+
+      message_budget = max_height - fixed_height;
+      gtk_scrolled_window_set_max_content_height (
+          GTK_SCROLLED_WINDOW (lock_screen->message_scroll),
+          MAX (message_budget, 1));
+
+      gtk_widget_get_preferred_height_for_width (lock_screen->content_box,
+                                                 width,
+                                                 &min_height,
+                                                 &natural_height);
+    }
+
+  /* gtk_window_resize() asserts on a non-positive height, so never report 0,
+   * and never exceed the screen cap. */
   *width_out = width;
-  *height_out = MAX (MAX (natural_height, min_height), 1);
+  *height_out = CLAMP (MAX (MAX (natural_height, min_height), 1),
+                       1, max_height);
 }
 
 /* Put the content panel at the configured position inside a monitor-sized
@@ -781,14 +928,16 @@ time_out_lock_screen_reposition_image_content (TimeOutLockScreen *lock_screen)
   time_out_lock_screen_place_content_in_monitor (lock_screen, &geometry);
 }
 
-/* Size the small window from its content.
+/* Size the small window from its content, capped at 45% of the monitor in both
+ * dimensions.
  *
- * Height is fully content-driven. Width starts at 360 and grows when the
+ * Width starts at 360 (or whatever the visible buttons need) and grows when the
  * message needs it: a user-defined message can be a whole sentence, and
  * wrapping it into a narrow column made the window tall and awkward. Width is
- * capped so a very long paragraph still wraps instead of turning the window
- * into a full-screen bar, and the cap also keeps the layout sane on a small
- * monitor.
+ * capped by the reading-comfort limit and the screen-relative limit so a very
+ * long paragraph still wraps instead of turning the window into a full-screen
+ * bar. Height is content-driven up to the screen-relative cap; beyond that the
+ * message scrolls so the button row stays visible.
  *
  * Height must be measured *at the chosen width*, not taken from the plain
  * minimum requisition. The message label wraps, so the box is height-for-width:
@@ -1539,7 +1688,12 @@ time_out_lock_screen_set_message_font (TimeOutLockScreen *lock_screen,
 
   time_out_lock_screen_apply_message_style (lock_screen);
   if (gtk_widget_get_realized (lock_screen->window))
-    time_out_lock_screen_fit_height (lock_screen);
+    {
+      if (!lock_screen->image_fullscreen)
+        time_out_lock_screen_fit_height (lock_screen);
+      else
+        time_out_lock_screen_reposition_image_content (lock_screen);
+    }
 }
 
 void
@@ -1645,9 +1799,15 @@ time_out_lock_screen_set_message_text (TimeOutLockScreen *lock_screen,
       gtk_widget_hide (lock_screen->message_label);
     }
 
-  /* The label may have grown or shrunk; let the window fit its content. */
+  /* The label may have grown or shrunk; let the window fit its content with
+   * the same 45%-of-screen sizing used everywhere else. */
   if (gtk_widget_get_realized (lock_screen->window))
-    gtk_window_resize (GTK_WINDOW (lock_screen->window), 1, 1);
+    {
+      if (!lock_screen->image_fullscreen)
+        time_out_lock_screen_fit_height (lock_screen);
+      else
+        time_out_lock_screen_reposition_image_content (lock_screen);
+    }
 }
 
 void
