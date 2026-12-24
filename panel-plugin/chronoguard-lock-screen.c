@@ -77,6 +77,7 @@ static void     time_out_lock_screen_set_image_content_style (TimeOutLockScreen 
                                                               gboolean           enable);
 static void     time_out_lock_screen_apply_language (TimeOutLockScreen      *lock_screen);
 static void     time_out_lock_screen_apply_message_style (TimeOutLockScreen  *lock_screen);
+static void     time_out_lock_screen_update_message_overhang (TimeOutLockScreen *lock_screen);
 static void     time_out_lock_screen_apply_message (TimeOutLockScreen      *lock_screen);
 static const gchar *time_out_lock_screen_tr        (TimeOutLockScreen      *lock_screen,
                                                     const gchar            *en,
@@ -733,6 +734,47 @@ time_out_lock_screen_measure_monitor (TimeOutLockScreen *lock_screen,
   return geometry_out->width > 0 && geometry_out->height > 0;
 }
 
+/* Reserve the room Pango needs for glyphs that reach outside the logical line
+ * box.
+ *
+ * Pango's logical extents do not include ink that hangs above or below them,
+ * and some scripts stack marks there: Tibetan vowel signs above a consonant
+ * cluster (and subjoined letters below) are the common case. A plain GtkLabel
+ * draws those glyphs fine, but inside a GtkScrolledWindow the viewport clips at
+ * the label's allocation, which sliced the tops of the first line whenever a
+ * Tibetan message was shown.
+ *
+ * Measure the current layout and turn the positive overhang into top/bottom
+ * margins, so the viewport's clip box includes the full glyphs. Ordinary text
+ * has no overhang and keeps zero margins, and the margin is recomputed for
+ * every message/font so larger type gets the reserve it actually needs. */
+static void
+time_out_lock_screen_update_message_overhang (TimeOutLockScreen *lock_screen)
+{
+  PangoLayout  *layout;
+  PangoRectangle ink;
+  PangoRectangle logical;
+  gint          top = 0;
+  gint          bottom = 0;
+
+  if (lock_screen->message_label == NULL)
+    return;
+
+  layout = gtk_label_get_layout (GTK_LABEL (lock_screen->message_label));
+  if (layout != NULL)
+    {
+      pango_layout_get_pixel_extents (layout, &ink, &logical);
+
+      if (ink.y < logical.y)
+        top = logical.y - ink.y;
+      if (ink.y + ink.height > logical.y + logical.height)
+        bottom = (ink.y + ink.height) - (logical.y + logical.height);
+    }
+
+  gtk_widget_set_margin_top (lock_screen->message_label, top);
+  gtk_widget_set_margin_bottom (lock_screen->message_label, bottom);
+}
+
 /* Choose the content size from the message, and pin it to the box.
  *
  * Split out of time_out_lock_screen_fit_height() because the full-screen image
@@ -762,6 +804,10 @@ time_out_lock_screen_measure_content (TimeOutLockScreen *lock_screen,
   GtkRequisition natural;
 
   g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  /* Give the label the margins its glyphs need before anything is measured;
+   * the reserve is part of the height the window has to fit. */
+  time_out_lock_screen_update_message_overhang (lock_screen);
 
   /* Screen-relative caps; keep the old fixed width cap when monitor geometry
    * cannot be queried. */
