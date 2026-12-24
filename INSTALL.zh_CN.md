@@ -1,6 +1,6 @@
 # ChronoGuard 编译与安装说明
 
-本文档说明如何从源码构建并安装 **ChronoGuard 2.2.5**。一次构建会同时准备两种形态：
+本文档说明如何从源码构建并安装 **ChronoGuard 2.2.6**。一次构建会同时准备两种形态：
 
 - **XFCE 面板插件** `libchronoguard.so`：需要 XFCE 面板加载，适用于 XFCE 4.18 及以上版本。
 - **独立托盘程序** `chronoguard`：不依赖面板，可在任何提供 AppIndicator / StatusNotifierItem 的 Linux 桌面上运行（XFCE、GNOME、KDE、MATE、Budgie 等）。
@@ -118,11 +118,11 @@ pkg-config --exists appindicator3-0.1 && echo "AppIndicator: OK"
 
 ```bash
 # Arch Linux
-sudo pacman -U chronoguard-2.2.5-1-x86_64.pkg.tar.zst
+sudo pacman -U chronoguard-2.2.6-1-x86_64.pkg.tar.zst
 
 # Debian 12 / 13（按发行版选对应的文件名）
-sudo apt install ./chronoguard_2.2.5-1_debian12_bookworm_amd64.deb
-sudo apt install ./chronoguard_2.2.5-1_debian13_trixie_amd64.deb
+sudo apt install ./chronoguard_2.2.6-1_debian12_bookworm_amd64.deb
+sudo apt install ./chronoguard_2.2.6-1_debian13_trixie_amd64.deb
 ```
 
 `apt install ./xxx.deb` 会自动补齐运行依赖；`pacman -U` 不自动装依赖，缺少的库
@@ -482,7 +482,7 @@ git clone ssh://aur@aur.archlinux.org/chronoguard.git
 cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO packaging/aur/*.patch chronoguard/
 cd chronoguard
 git add PKGBUILD .SRCINFO 0001-*.patch
-git commit -m "2.2.5-1"
+git commit -m "2.2.6-1"
 git push
 ```
 
@@ -500,8 +500,8 @@ PKGBUILD 的要点：
 - 装 `COPYING` 到 `/usr/share/licenses/chronoguard/`，README 与 NEWS 到 `/usr/share/doc/chronoguard/`；
 - 附带的补丁只对旧提交（2.2.3 及以前）有意义：`arch-meson` 使用
   `--buildtype=plain`（不定义 `__OPTIMIZE__`），会暴露 `chronoguard.c` 少写
-  `#include <locale.h>` 的问题。2.2.5 源码已自带该头文件，`prepare()` 会检测到
-  并自动跳过补丁；`source` 仍指向发布提交，也可按需改成 `refs/tags/v2.2.5`。
+  `#include <locale.h>` 的问题。2.2.6 源码已自带该头文件，`prepare()` 会检测到
+  并自动跳过补丁；`source` 仍指向发布提交，也可按需改成 `refs/tags/v2.2.6`。
 
 ### 10.2 Debian / Ubuntu（`debian/`）
 
@@ -526,7 +526,7 @@ sudo apt install build-essential devscripts debhelper lintian pkg-config \
 dpkg-buildpackage -us -uc -b
 ```
 
-生成的 `../chronoguard_2.2.5-1_*.deb` 可直接 `sudo apt install ./chronoguard_*.deb`
+生成的 `../chronoguard_2.2.6-1_*.deb` 可直接 `sudo apt install ./chronoguard_*.deb`
 安装；独立程序与面板插件都在同一个包里。`debian/control` 已声明
 `libayatana-appindicator3-dev | libappindicator3-dev` 的候选依赖，同时兼容新旧
 Debian 系的 AppIndicator 包名。
@@ -552,16 +552,16 @@ Debian 系的 AppIndicator 包名。
 仓库 `dist/` 里已经放好按发行版构建好的二进制包：
 
 ```
-dist/arch/chronoguard-2.2.5-1-x86_64.pkg.tar.zst
-dist/deb/chronoguard_2.2.5-1_debian12_bookworm_amd64.deb
-dist/deb/chronoguard_2.2.5-1_debian13_trixie_amd64.deb
+dist/arch/chronoguard-2.2.6-1-x86_64.pkg.tar.zst
+dist/deb/chronoguard_2.2.6-1_debian12_bookworm_amd64.deb
+dist/deb/chronoguard_2.2.6-1_debian13_trixie_amd64.deb
 ```
 
 Ubuntu 24.04 的包由 CI（`.github/workflows/packages.yml`）按同样流程构建并附到
-[v2.2.5 Release](https://github.com/Ramble-sudo/chronoguard/releases/tag/v2.2.5)：
+[v2.2.6 Release](https://github.com/Ramble-sudo/chronoguard/releases/tag/v2.2.6)：
 
 ```
-chronoguard_2.2.5-1_ubuntu2404_noble_amd64.deb
+chronoguard_2.2.6-1_ubuntu2404_noble_amd64.deb
 SHA256SUMS.arch / SHA256SUMS.debian12_bookworm / SHA256SUMS.debian13_trixie / SHA256SUMS.ubuntu2404_noble
 ```
 

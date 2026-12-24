@@ -1,3 +1,38 @@
+2.2.6 (2026-12-24)
+=====
+Break window capped at 45% of the screen, audio pausing reacts only to real
+sound, and the message group editor gains numbering and a total count.
+
+Audio detection no longer treats any non-corked sink input as playing audio.
+Chromium keeps silent streams open (muted tabs, autoplaying videos, WebAudio
+pages) and those held the countdown at "Paused (busy screen)" indefinitely.
+Corked, muted and zero-volume streams are now ignored, and each active sink's
+monitor source is watched with a 20 Hz peak-detect recording stream: the
+"playing audio" state holds for 5 seconds after the last non-silent sample
+(above -80 dBFS). The old stream count is used only as a fallback when no
+monitor stream can be opened, and a stopped sound server reports not playing.
+The audio worker thread is now joined during shutdown, fixing a SIGSEGV when
+the panel reloads the plugin module.
+
+The small break window is now always clamped to at most 45% of the monitor
+width and 45% of the monitor height, even with a long custom message or a
+large font (previously it could grow to 92% of the screen height). Its
+minimum width is derived from the visible button row so all three buttons stay
+readable at the narrowest size, and when the height cap applies the message
+scrolls inside the remaining space while the countdown, progress bar and
+buttons stay on screen. The countdown label no longer shows "The break is
+over." before a break starts (previews displayed it because the initial
+remaining time was 0). Tibetan vowel signs above the first message line are
+no longer clipped, thanks to margins computed from Pango's ink overhang.
+
+The message group editor now shows a right-aligned 1-based index column in
+front of the message list and the total number of messages in the current
+group next to the "Messages:" label; the count refreshes on selection, edits
+and imports. The Chinese translation gained the total-count string (253
+entries, passes msgfmt --check) and README documents the new sizing rules and
+editor numbering.
+
+
 2.2.5 (2026-12-18)
 =====
 Rotating break images now cross-fade over a configurable duration.
