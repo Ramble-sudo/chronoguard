@@ -1,7 +1,7 @@
 # Maintainer: ramble <ramble@users.noreply.github.com>
 
 pkgname=chronoguard
-pkgver=2.2.5
+pkgver=2.2.6
 pkgrel=1
 pkgdesc="Eye-friendly timed break reminders and event alarms (Xfce panel plugin + standalone tray app)"
 arch=('x86_64' 'aarch64')
@@ -44,11 +44,11 @@ optdepends=(
 )
 options=('!lto')
 
-# Pinned to the 2.2.5 release commit.  Using the commit archive
-_commit=ca7b0f63508335164e142cc7662f1c99fb56c952
+# Pinned to the 2.2.6 release commit.  Using the commit archive
+_commit=d60f7a8f6b4c6695ee81b6c2907f97bd8e30791f
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Ramble-sudo/chronoguard/archive/$_commit.tar.gz"
         '0001-include-locale-h-for-setlocale-and-LC_ALL.patch')
-sha256sums=('e767d991308906011fcc9d6da238606fea50a8a34a714b9068d69a21cdc90d58'
+sha256sums=('a326925d7b89df606b948d637da96191a1774f7d81c3d16fd3080ce2b5b40e3f'
             '1ac214a24287b33e9f97e5b356e23193b9245eefb4c195be381e4625d409498c')
 
 prepare() {
