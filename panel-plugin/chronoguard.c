@@ -74,6 +74,7 @@
 #define DEFAULT_RANDOM_MESSAGES            TRUE  /* show a random break message */
 #define DEFAULT_USE_DEFAULT_MESSAGES       TRUE  /* built-in messages take part in the random draw */
 #define DEFAULT_HIDE_BREAK_COUNTDOWN       FALSE /* hide the countdown text in the break window */
+#define DEFAULT_HIDE_BREAK_WINDOW         FALSE /* hide the whole message/countdown/button panel during breaks */
 /* NULL keeps the built-in bold 12pt message style; 0/0 centres the break
  * window. The position is stored as a percentage of the screen, measured from
  * the screen centre, so 0 means "no shift" and the unit does not depend on the
@@ -234,6 +235,7 @@ struct _TimeOutPlugin
   gint               break_window_y;           /* same, but +Y = up, +50 = middle of the
                                                 * top half */
   guint              hide_break_countdown : 1; /* hide the countdown text in the break window */
+  guint              hide_break_window : 1;    /* hide the break panel; keep the selected action */
   guint              persist_state : 1;       /* persist countdown state across restarts */
   guint              allow_cancel : 1;        /* allow cancelling the current break */
   gint               cancel_window_seconds;   /* cancel window at break start (0 = keep) */
@@ -313,6 +315,8 @@ static void           time_out_build_message_frame                (GtkWidget    
                                                                    ChronoGuardHost    plugin,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_hide_break_countdown_toggled        (GtkToggleButton   *toggle_button,
+                                                                   TimeOutPlugin     *time_out);
+static void           time_out_hide_break_window_toggled           (GtkToggleButton   *toggle_button,
                                                                    TimeOutPlugin     *time_out);
 static void           time_out_message_group_changed              (GtkTreeSelection  *selection,
                                                                    TimeOutPlugin     *time_out);
@@ -896,6 +900,7 @@ time_out_new (ChronoGuardHost plugin)
   time_out->prebreak_seconds = DEFAULT_PREBREAK_SECONDS;
   time_out->strict_mode = DEFAULT_STRICT_MODE;
   time_out->break_action = DEFAULT_BREAK_ACTION;
+  time_out->hide_break_window = DEFAULT_HIDE_BREAK_WINDOW;
   time_out->break_image_path = NULL;
   time_out->break_image_dir = NULL;
   time_out->break_image_list = NULL;
@@ -3291,6 +3296,27 @@ time_out_configure (ChronoGuardHost plugin,
   gtk_grid_attach (GTK_GRID (grid), spin, 1, 11, 1, 1);
   gtk_widget_show (spin);
 
+  /* --- Hide the break window ---
+   * Orthogonal to the action, like the command switch: the action keeps
+   * running (pictures fill the screen, the screensaver starts, or only the
+   * lock-screen cover is shown) while the message/countdown/button panel is
+   * left out. A new row is inserted directly under the action selector so the
+   * option sits with the thing it modifies; everything attached above shifts
+   * down by one row. */
+  gtk_grid_insert_row (GTK_GRID (grid), 1);
+  checkbutton = gtk_check_button_new_with_label (_("Hide the break window"));
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (checkbutton),
+                                time_out->hide_break_window);
+  g_signal_connect (checkbutton, "toggled",
+                    G_CALLBACK (time_out_hide_break_window_toggled), time_out);
+  gtk_widget_set_tooltip_text (checkbutton,
+      _("Do not show the message, countdown and button panel during breaks. "
+        "The selected action still runs: pictures fill the screen, the "
+        "screensaver starts, or only the lock-screen cover is shown. With no "
+        "buttons the break ends by itself when its time is up."));
+  gtk_grid_attach (GTK_GRID (grid), checkbutton, 0, 1, 3, 1);
+  gtk_widget_show (checkbutton);
+
   /* ============================================================
    * Tab 5: Break content (messages and busy-screen detection)
    *
@@ -4278,6 +4304,22 @@ time_out_hide_break_countdown_toggled (GtkToggleButton *toggle_button,
 }
 
 
+static void
+time_out_hide_break_window_toggled (GtkToggleButton *toggle_button,
+                                    TimeOutPlugin   *time_out)
+{
+  g_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle_button));
+  g_return_if_fail (time_out != NULL);
+
+  time_out->hide_break_window = gtk_toggle_button_get_active (toggle_button);
+
+  if (time_out_lock_screen_preview_active (time_out->lock_screen))
+    time_out_refresh_preview (time_out);
+
+  time_out_save_settings (time_out);
+}
+
+
 /* A Pango font string such as "Sans Bold 16" sets family, weight and size in
  * one go. GtkFontButton starts at the current setting, so an untouched button
  * never overwrites a font the user hand-edited into the rc file. */
@@ -4733,6 +4775,7 @@ time_out_load_settings (TimeOutPlugin *time_out)
   gint     image_rotate_seconds = DEFAULT_IMAGE_ROTATE_SECONDS;
   gint     image_fade_ms = DEFAULT_IMAGE_FADE_MS;
   gboolean hide_break_countdown = DEFAULT_HIDE_BREAK_COUNTDOWN;
+  gboolean hide_break_window = DEFAULT_HIDE_BREAK_WINDOW;
   gchar   *message_font = NULL;
   gint     break_window_x = DEFAULT_BREAK_WINDOW_X;
   gint     break_window_y = DEFAULT_BREAK_WINDOW_Y;
@@ -4810,6 +4853,7 @@ time_out_load_settings (TimeOutPlugin *time_out)
           image_fade_ms = CLAMP (xfce_rc_read_int_entry (rc, "chronoguard-image-fade-ms", image_fade_ms),
                                  0, IMAGE_FADE_MS_MAX);
           hide_break_countdown = xfce_rc_read_bool_entry (rc, "chronoguard-hide-break-countdown", hide_break_countdown);
+          hide_break_window = xfce_rc_read_bool_entry (rc, "chronoguard-hide-break-window", hide_break_window);
           message_font = g_strdup (xfce_rc_read_entry (rc, "chronoguard-message-font", ""));
           /* The position has changed meaning twice, so there are three
            * generations of stored value to read:
@@ -5006,6 +5050,7 @@ time_out_load_settings (TimeOutPlugin *time_out)
   time_out->random_messages = random_messages;
   time_out->use_default_messages = use_default_messages;
   time_out->hide_break_countdown = hide_break_countdown;
+  time_out->hide_break_window = hide_break_window;
   g_free (time_out->message_font);
   if (message_font != NULL && *message_font != '\0')
     time_out->message_font = message_font;
@@ -5166,6 +5211,7 @@ time_out_save_settings (TimeOutPlugin *time_out)
           xfce_rc_write_bool_entry (rc, "chronoguard-random-messages", time_out->random_messages);
           xfce_rc_write_bool_entry (rc, "chronoguard-use-default-messages", time_out->use_default_messages);
           xfce_rc_write_bool_entry (rc, "chronoguard-hide-break-countdown", time_out->hide_break_countdown);
+          xfce_rc_write_bool_entry (rc, "chronoguard-hide-break-window", time_out->hide_break_window);
           xfce_rc_write_entry (rc, "chronoguard-message-font",
                                time_out->message_font != NULL ? time_out->message_font : "");
           /* Written under the newest (percentage) names; the older pixel and
@@ -5707,6 +5753,23 @@ time_out_pick_break_message (TimeOutPlugin *time_out)
 
 
 
+/* Whether the break-window panel should be hidden for the current action.
+ * Videos and "nothing" never show the break window in the first place, so the
+ * switch only changes the actions that do: the lock-screen cover, the
+ * screensaver and the full-screen pictures. */
+static gboolean
+time_out_break_window_hidden (TimeOutPlugin *time_out)
+{
+  if (!time_out->hide_break_window)
+    return FALSE;
+
+  return time_out->break_action == BREAK_ACTION_WINDOW ||
+         time_out->break_action == BREAK_ACTION_SCREENSAVER ||
+         time_out->break_action == BREAK_ACTION_IMAGE;
+}
+
+
+
 /* The lock screen says this when a preview ends, by timeout, by click, or by
  * hide(). Anything the preview started outside the window has to stop here, or
  * it would outlive the preview: a rotating picture over the settings dialog,
@@ -5738,6 +5801,8 @@ time_out_refresh_preview (TimeOutPlugin *time_out)
   time_out_pick_break_message (time_out);
   time_out_lock_screen_set_countdown_visible (time_out->lock_screen,
                                               !time_out->hide_break_countdown);
+  time_out_lock_screen_set_hide_content (time_out->lock_screen,
+                                         time_out_break_window_hidden (time_out));
   /* Keep the layout the preview was started with: a full-screen preview of a
    * picture must not fall back to the small window just because the font was
    * changed, and a small preview must not become full screen. */
@@ -5823,6 +5888,8 @@ time_out_preview_break (GtkButton     *button,
                                             time_out->break_window_y);
   time_out_lock_screen_set_countdown_visible (time_out->lock_screen,
                                               !time_out->hide_break_countdown);
+  time_out_lock_screen_set_hide_content (time_out->lock_screen,
+                                         time_out_break_window_hidden (time_out));
 
   /* A fresh message for every preview. Repeating a preview is a way of
    * flipping through the messages, which is how you check that a long poem and
@@ -5900,8 +5967,16 @@ time_out_preview_break (GtkButton     *button,
 static void
 time_out_start_lock_countdown (TimeOutPlugin *time_out)
 {
+  gboolean hide_window;
+
   g_return_if_fail (time_out != NULL);
   CG_DEBUG ("starting lock countdown");
+
+  /* Decide once whether this break shows the message/countdown/button panel.
+   * The lock screen keeps the flag until hide(), so the picture-only and
+   * cover-only paths below can rely on it. */
+  hide_window = time_out_break_window_hidden (time_out);
+  time_out_lock_screen_set_hide_content (time_out->lock_screen, hide_window);
 
   /* A break is starting: dismiss any pending pre-break notice */
   time_out_dismiss_prebreak (time_out);
@@ -6009,6 +6084,13 @@ time_out_start_lock_countdown (TimeOutPlugin *time_out)
       /* Ask the desktop's screensaver to activate; the plugin window is
        * still on top so the countdown remains visible where supported. */
       time_out_start_screensaver ();
+      if (hide_window)
+        {
+          /* Only the screensaver: no break panel on top of it. The lock
+           * countdown still runs and ends the break below. */
+          CG_DEBUG ("break window hidden; screensaver only");
+          return;
+        }
     }
   else if (time_out->break_action == BREAK_ACTION_IMAGE)
     {
@@ -6582,8 +6664,12 @@ time_out_lock_countdown_finish (TimeOutCountdown *countdown,
   if (time_out->break_action == BREAK_ACTION_VIDEO ||
       (time_out->break_action == BREAK_ACTION_NONE &&
        time_out->break_command_enabled &&
-       time_out->break_command != NULL && *time_out->break_command != '\0'))
+       time_out->break_command != NULL && *time_out->break_command != '\0') ||
+      time_out_break_window_hidden (time_out))
     {
+      /* No panel means no Resume button to wait for, so the break has to end
+       * by itself: the hidden panel/cover is torn down and a new work cycle
+       * starts, exactly like a video break. */
       time_out_stop_lock_countdown (time_out);
       time_out_start_break_countdown (time_out, time_out->break_countdown_seconds);
       return;

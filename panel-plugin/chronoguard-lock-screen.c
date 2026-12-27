@@ -114,6 +114,11 @@ struct _TimeOutLockScreen
 
   /* Whether the background image should cover all screens */
   guint           image_fullscreen : 1;
+
+  /* Hide the message/countdown/buttons panel (the "hide break window" option).
+   * With a full-screen picture the picture stays; with the plain lock-screen
+   * action only the dim full-screen cover is shown. */
+  guint           hide_content : 1;
   gchar          *image_css;      /* CSS declarations used to paint the background image */
   /* Cross-fade between rotating images. Each screen has two stacked image
    * layers: the base layer shows the current picture, the fade layer shows the
@@ -270,6 +275,7 @@ time_out_lock_screen_init (TimeOutLockScreen *lock_screen)
   lock_screen->display_hours = FALSE;
   lock_screen->language = TIME_OUT_LANG_AUTO;
   lock_screen->image_fullscreen = FALSE;
+  lock_screen->hide_content = FALSE;
   lock_screen->image_css = NULL;
   lock_screen->image_fade_source = 0;
   lock_screen->image_fade_start_time = 0;
@@ -1283,13 +1289,32 @@ time_out_lock_screen_show (TimeOutLockScreen *lock_screen, gint max_sec)
       return FALSE;
     }
 
+  /* With the break window hidden and no full-screen picture, the lock-screen
+   * action shows only its dim full-screen cover: no panel, no window to grab
+   * the keyboard with. The caller ends the break when its time is up. */
+  if (lock_screen->hide_content && !lock_screen->image_fullscreen)
+    {
+      g_clear_pointer (&lock_screen->fadeout, time_out_fadeout_destroy);
+      lock_screen->fadeout = time_out_fadeout_new (display);
+      gdk_display_flush (display);
+      return TRUE;
+    }
+
   /* Create fadeout */
+  g_clear_pointer (&lock_screen->fadeout, time_out_fadeout_destroy);
   lock_screen->fadeout = time_out_fadeout_new (display);
 
   /* Push out changes */
   gdk_display_flush (display);
 
   lock_screen->max_seconds = max_sec;
+
+  /* Apply the panel visibility for this break (a full-screen picture may show
+   * with the panel hidden when the "hide break window" option is on). */
+  if (lock_screen->hide_content)
+    gtk_widget_hide (lock_screen->content_box);
+  else
+    gtk_widget_show (lock_screen->content_box);
 
   /* Set the countdown to the real starting value before placing and showing
    * the window, so both the measured size and the visible text use it.
@@ -1380,6 +1405,10 @@ time_out_lock_screen_hide (TimeOutLockScreen *lock_screen)
   /* Reset opacity so the next break starts from a clean state */
   time_out_lock_screen_set_opacity (lock_screen, 1.0);
 
+  /* Restore the panel for the next ordinary break window. */
+  lock_screen->hide_content = FALSE;
+  gtk_widget_show (lock_screen->content_box);
+
   /* Hide information window */
   gtk_widget_hide (lock_screen->window);
 }
@@ -1408,6 +1437,8 @@ static void
 time_out_lock_screen_preview_dismiss (TimeOutLockScreen *lock_screen)
 {
   time_out_lock_screen_stop_preview (lock_screen);
+  g_clear_pointer (&lock_screen->fadeout, time_out_fadeout_destroy);
+  gtk_widget_show (lock_screen->content_box);
   gtk_widget_hide (lock_screen->window);
 }
 
@@ -1496,8 +1527,11 @@ time_out_lock_screen_show_preview (TimeOutLockScreen *lock_screen,
   g_return_val_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen), FALSE);
 
   /* A real break owns the window and the whole screen; previewing on top of
-   * it would be confusing and would have to fight it for the grab. */
-  if (gtk_widget_get_visible (lock_screen->window) && !lock_screen->preview)
+   * it would be confusing and would have to fight it for the grab. A cover-
+   * only break has no visible window but does own the fadeout layer. */
+  if (!lock_screen->preview &&
+      (gtk_widget_get_visible (lock_screen->window) ||
+       lock_screen->fadeout != NULL))
     return FALSE;
 
   /* Re-running a preview while one is up is a no-op refresh rather than an
@@ -1513,6 +1547,36 @@ time_out_lock_screen_show_preview (TimeOutLockScreen *lock_screen,
   lock_screen->preview = TRUE;
   lock_screen->preview_fullscreen = fullscreen;
   lock_screen->max_seconds = max_sec;
+
+  /* Cover-only preview (hidden break window with the lock-screen or
+   * screensaver action): just the dim full-screen layer for the usual few
+   * seconds. There is no visible window to click, so dismissal is by timeout.
+   * If a panel preview was running (toggling the option mid-preview), hide
+   * its window so the two states never show at once. */
+  if (lock_screen->hide_content && !fullscreen)
+    {
+      GdkDisplay *display = gdk_display_get_default ();
+      gtk_widget_hide (lock_screen->window);
+      if (display != NULL)
+        {
+          if (lock_screen->fadeout == NULL)
+            lock_screen->fadeout = time_out_fadeout_new (display);
+          gdk_display_flush (display);
+        }
+      lock_screen->preview_timeout_id = g_timeout_add_seconds (
+          TIME_OUT_PREVIEW_SECONDS,
+          time_out_lock_screen_preview_timeout, lock_screen);
+      return TRUE;
+    }
+
+  /* Going the other way (cover preview -> panel preview): drop the cover so
+   * the dim layer does not sit behind the window. Apply the panel visibility
+   * too, so toggling the option updates the preview immediately. */
+  g_clear_pointer (&lock_screen->fadeout, time_out_fadeout_destroy);
+  if (lock_screen->hide_content)
+    gtk_widget_hide (lock_screen->content_box);
+  else
+    gtk_widget_show (lock_screen->content_box);
 
   /* Progress bar and countdown reflect the configured break length, so the
    * size and text of the window are previewed together with everything else.
@@ -1872,6 +1936,25 @@ time_out_lock_screen_set_message_text (TimeOutLockScreen *lock_screen,
         time_out_lock_screen_reposition_image_content (lock_screen);
     }
 }
+
+void
+time_out_lock_screen_set_hide_content (TimeOutLockScreen *lock_screen,
+                                       gboolean           hide)
+{
+  g_return_if_fail (TIME_OUT_IS_LOCK_SCREEN (lock_screen));
+
+  lock_screen->hide_content = hide;
+
+  if (lock_screen->content_box == NULL)
+    return;
+
+  if (hide)
+    gtk_widget_hide (lock_screen->content_box);
+  else
+    gtk_widget_show (lock_screen->content_box);
+}
+
+
 
 void
 time_out_lock_screen_set_countdown_visible (TimeOutLockScreen *lock_screen,

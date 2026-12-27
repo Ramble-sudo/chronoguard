@@ -423,6 +423,20 @@ msgstr "播放视频"
 msgid "Nothing (run the command only)"
 msgstr "不显示内容（仅执行命令）"
 
+#: panel-plugin/chronoguard.c:3307
+msgid "Hide the break window"
+msgstr "隐藏休息窗口"
+
+#: panel-plugin/chronoguard.c:3313
+msgid ""
+"Do not show the message, countdown and button panel during breaks. The "
+"selected action still runs: pictures fill the screen, the screensaver "
+"starts, or only the lock-screen cover is shown. With no buttons the break "
+"ends by itself when its time is up."
+msgstr ""
+"休息期间不显示提示语、倒计时和按钮面板。所选动作仍然执行：图片照常全屏"
+"显示、屏保照常启动，或仅显示锁屏遮罩；由于没有按钮，休息到时会自动结束。"
+
 #: panel-plugin/chronoguard.c:2745
 msgid "Preview"
 msgstr "预览"

@@ -99,6 +99,13 @@ void               time_out_lock_screen_set_window_position (TimeOutLockScreen *
  * when the point of the break is to look away from the screen. */
 void               time_out_lock_screen_set_countdown_visible (TimeOutLockScreen *lock_screen,
                                                              gboolean           visible);
+/* Hide the message/countdown/buttons panel while keeping the screen cover:
+ * in image mode the full-screen picture stays and only the panel goes; in the
+ * plain lock-screen action only the dim full-screen cover is shown. There are
+ * no buttons left, so the caller has to end the break by itself when its time
+ * is up. Resets to visible when the break window is hidden. */
+void               time_out_lock_screen_set_hide_content    (TimeOutLockScreen *lock_screen,
+                                                             gboolean           hide);
 void               time_out_lock_screen_set_opacity         (TimeOutLockScreen *lock_screen,
                                                              gdouble            opacity);
 void               time_out_lock_screen_set_buttons_enabled  (TimeOutLockScreen *lock_screen,
