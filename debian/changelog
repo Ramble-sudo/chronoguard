@@ -1,3 +1,15 @@
+chronoguard (2.2.7-1) unstable; urgency=medium
+
+  * Release 2.2.7: new "Hide the break window" option in the Break action tab.
+  * New rc key chronoguard-hide-break-window (default off) runs the chosen
+    action without the message, countdown and button panel: pictures fill
+    the screen without the panel, lock screen keeps only the dim cover, and
+    screensaver starts without the break window on top.
+  * A hidden break has no Resume/Postpone/Cancel buttons and ends by itself
+    when its time is up; previews follow the switch.
+
+ -- ramble <ramble@users.noreply.github.com>  Sun, 27 Dec 2026 11:50:00 +0800
+
 chronoguard (2.2.6-1) unstable; urgency=medium
 
   * Release 2.2.6: break window capped at 45% of the screen, audio pausing

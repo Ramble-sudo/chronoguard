@@ -1,3 +1,24 @@
+2.2.7 (2026-12-27)
+=====
+New "Hide the break window" option: the break action runs on its own without
+the message, countdown and button panel.
+
+A checkbox in the Break action tab (rc key chronoguard-hide-break-window,
+default off) sits next to the "During break" action selector and works in
+combination with every action. With "show pictures" the images still fill the
+screen and rotate, but no panel floats on top of them. With "lock screen" only
+the dim full-screen cover is shown, and with "screensaver" the screensaver is
+started without the break window above it. Video and command actions never
+showed the break window anyway.
+
+Because a hidden window has no Resume, Postpone or Cancel buttons, a hidden
+break ends by itself when its time is up, like a video break. Previews follow
+the switch: a picture preview shows the full-screen image without the panel,
+and a lock-screen or screensaver preview shows only the cover and closes on
+the 5 second preview timeout. Turning the option off restores the normal panel.
+The Chinese translation and README were updated for the new option.
+
+
 2.2.6 (2026-12-24)
 =====
 Break window capped at 45% of the screen, audio pausing reacts only to real
